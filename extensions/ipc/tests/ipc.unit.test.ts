@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { access, mkdtemp, rm } from "node:fs/promises";
@@ -579,22 +579,19 @@ describe("inbound user messages", () => {
     ["--after-turn", "--display", "label"],
     ["--follow-up", "--display=label", "would be a prompt"],
     ["--note", "--display"],
-  ])("rejects invalid CLI display flags (%s)", async (...args) => {
+  ])("rejects invalid CLI display flags (%s)", (...args) => {
     const cli = new URL("../src/cli.ts", import.meta.url);
-    const child = spawn(
+    const result = spawnSync(
       process.execPath,
       ["--import", "tsx", cli.pathname, randomUUID(), ...args],
       {
-        stdio: ["ignore", "ignore", "pipe"],
+        encoding: "utf8",
+        input: "",
+        timeout: 5000,
       },
     );
-    let stderr = "";
-    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
-      stderr += chunk;
-    });
-    const [code] = await once(child, "close");
-    expect(code).toBe(1);
-    expect(stderr).toContain("Usage: pi-ipc-send");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Usage: pi-ipc-send");
   });
 
   it("rejects stale requests after shutdown without using Pi APIs", async () => {

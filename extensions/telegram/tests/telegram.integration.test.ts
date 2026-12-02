@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, test as testCases, vi } from "vitest";
 import { createApi } from "../src/api";
@@ -101,11 +102,24 @@ const fakePi = (id: string, cwd: string, startNew?: () => Promise<void>) => {
     registerTool: (tool: Parameters<ExtensionAPI["registerTool"]>[0]) => tools.push(tool),
     sendUserMessage,
   } as unknown as ExtensionAPI;
+  const endAssistant = (
+    content: string | AssistantMessage["content"],
+    stopReason?: AssistantMessage["stopReason"],
+  ) =>
+    emit("agent_end", {
+      messages: [
+        {
+          role: "assistant",
+          content: typeof content === "string" ? [{ type: "text", text: content }] : content,
+          stopReason,
+        },
+      ],
+    });
   const settle = () => {
     idle = true;
     emit("agent_settled");
   };
-  return { api, ctx, tools, emit, sendUserMessage, settle };
+  return { api, ctx, tools, emit, sendUserMessage, endAssistant, settle };
 };
 
 const tempDirectory = async () => {
@@ -180,21 +194,12 @@ it("authorizes one DM, groups albums across polls, steers, and sends only settle
   });
   pi.emit("tool_execution_start", { toolName: "bash" });
   pi.emit("tool_execution_update", { partialResult: "tool progress" });
-  pi.emit("agent_end", {
-    messages: [{ role: "assistant", content: [{ type: "text", text: "Preamble" }] }],
-  });
+  pi.endAssistant("Preamble");
   expect(mock.richMessages()).toEqual([]);
-  pi.emit("agent_end", {
-    messages: [
-      {
-        role: "assistant",
-        content: [
-          { type: "thinking", thinking: "private thoughts" },
-          { type: "text", text: "**Final** answer" },
-        ],
-      },
-    ],
-  });
+  pi.endAssistant([
+    { type: "thinking", thinking: "private thoughts" },
+    { type: "text", text: "**Final** answer" },
+  ]);
   pi.settle();
   await vi.waitFor(() =>
     expect(mock.richMessages()).toEqual([
@@ -231,15 +236,7 @@ it("reports failed runs without showing partial text, and handles /stop while bu
 
   mock.updates.push(update(1, dm(1, { text: "Fail this run" })));
   await vi.waitFor(() => expect(pi.sendUserMessage).toHaveBeenCalledTimes(1));
-  pi.emit("agent_end", {
-    messages: [
-      {
-        role: "assistant",
-        stopReason: "error",
-        content: [{ type: "text", text: "Partial text" }],
-      },
-    ],
-  });
+  pi.endAssistant("Partial text", "error");
   pi.settle();
   expect(mock.richMessages().map(({ body }) => body.rich_message)).toEqual([
     {
@@ -251,15 +248,7 @@ it("reports failed runs without showing partial text, and handles /stop while bu
   await vi.waitFor(() => expect(pi.sendUserMessage).toHaveBeenCalledTimes(2));
   mock.updates.push(update(3, dm(3, { text: "/stop" })));
   await vi.waitFor(() => expect(pi.ctx.abort).toHaveBeenCalledOnce());
-  pi.emit("agent_end", {
-    messages: [
-      {
-        role: "assistant",
-        stopReason: "aborted",
-        content: [{ type: "text", text: "Aborted partial" }],
-      },
-    ],
-  });
+  pi.endAssistant("Aborted partial", "aborted");
   pi.settle();
   expect(mock.richMessages()).toHaveLength(2);
   expect(mock.richMessages()[1].body.rich_message).toEqual({ markdown: "Aborted current run." });

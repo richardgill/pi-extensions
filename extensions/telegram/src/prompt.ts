@@ -8,6 +8,17 @@ import type { TelegramApi } from "./api";
 
 type TelegramFile = { file_id: string; file_name?: string; mime_type?: string };
 
+// Telegram also sets document for animations. Prefer animation to avoid downloading it twice.
+const mediaKinds = [
+  ["animation", ".mp4"],
+  ["video", ".mp4"],
+  ["audio", ".mp3"],
+  ["voice", ".ogg"],
+  ["document", ""],
+] as const;
+
+type MediaKind = (typeof mediaKinds)[number][0];
+
 export type TelegramMessage = {
   message_id: number;
   chat: { id: number; type: string };
@@ -16,12 +27,7 @@ export type TelegramMessage = {
   caption?: string;
   media_group_id?: string;
   photo?: TelegramFile[];
-  document?: TelegramFile;
-  video?: TelegramFile;
-  audio?: TelegramFile;
-  voice?: TelegramFile;
-  animation?: TelegramFile;
-};
+} & Partial<Record<MediaKind, TelegramFile>>;
 
 const imageMimeByExtension: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -41,24 +47,15 @@ const mediaFile = (message: TelegramMessage) => {
   const photo = message.photo?.at(-1);
   if (photo) return { id: photo.file_id, name: `photo-${id}.jpg`, imageMime: "image/jpeg" };
 
-  // Telegram also sets document for animations. Prefer animation to avoid downloading it twice.
-  const media = [
-    [
-      message.animation,
-      "animation",
-      message.animation?.mime_type === "image/gif" ? ".gif" : ".mp4",
-    ],
-    [message.video, "video", ".mp4"],
-    [message.audio, "audio", ".mp3"],
-    [message.voice, "voice", ".ogg"],
-    [message.document, "document", ""],
-  ] as const;
-  const found = media.find(([file]) => file !== undefined);
-  if (!found?.[0]) return undefined;
-  const [file, kind, extension] = found;
-  const name = file.file_name ?? `${kind}-${id}${extension}`;
-  const imageMime = kind === "document" ? documentImageMime(file.mime_type, name) : undefined;
-  return { id: file.file_id, name, imageMime };
+  for (const [kind, suffix] of mediaKinds) {
+    const file = message[kind];
+    if (file) {
+      const extension = kind === "animation" && file.mime_type === "image/gif" ? ".gif" : suffix;
+      const name = file.file_name ?? `${kind}-${id}${extension}`;
+      const imageMime = kind === "document" ? documentImageMime(file.mime_type, name) : undefined;
+      return { id: file.file_id, name, imageMime };
+    }
+  }
 };
 
 export const buildPrompt = async (

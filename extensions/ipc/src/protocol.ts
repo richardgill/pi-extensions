@@ -28,12 +28,18 @@ export type DelegateSettledEnvelope = {
   timestamp: number;
 };
 
+const DELIVERY_MODES = ["steer", "followUp", "note"] as const;
+type DeliveryMode = (typeof DELIVERY_MODES)[number];
+
+const isDeliveryMode = (value: unknown): value is DeliveryMode =>
+  DELIVERY_MODES.some((mode) => mode === value);
+
 export type UserMessageRequest = {
   version: 1;
   requestId: string;
   type: "user_message";
   message: string;
-  deliverAs: "steer" | "followUp" | "note";
+  deliverAs: DeliveryMode;
   expandPromptTemplates: boolean;
   displayText?: string;
 };
@@ -43,7 +49,7 @@ export type UserMessageResponse =
       version: 1;
       requestId: string;
       ok: true;
-      delivery: "immediate" | "steer" | "followUp" | "note";
+      delivery: "immediate" | DeliveryMode;
     }
   | {
       version: 1;
@@ -124,13 +130,7 @@ export const parseUserMessageRequest = (input: string): UserMessageRequest | und
       return undefined;
     if (typeof value.message !== "string" || !value.message.trim()) return undefined;
     if (Buffer.byteLength(value.message) > MAX_USER_MESSAGE_BYTES) return undefined;
-    if (
-      value.deliverAs !== "steer" &&
-      value.deliverAs !== "followUp" &&
-      value.deliverAs !== "note"
-    ) {
-      return undefined;
-    }
+    if (!isDeliveryMode(value.deliverAs)) return undefined;
     if (
       value.displayText !== undefined &&
       (value.deliverAs !== "note" ||
@@ -165,10 +165,7 @@ const parseResponse = (input: string, requestId: string): UserMessageResponse | 
       value.ok === true &&
       keys.length === successKeys.length &&
       keys.every((key) => successKeys.includes(key)) &&
-      (value.delivery === "immediate" ||
-        value.delivery === "steer" ||
-        value.delivery === "followUp" ||
-        value.delivery === "note")
+      (value.delivery === "immediate" || isDeliveryMode(value.delivery))
     ) {
       return value as UserMessageResponse;
     }
