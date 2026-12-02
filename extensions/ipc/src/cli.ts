@@ -2,22 +2,41 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-import { sendUserMessage } from "./protocol";
+import { sendUserMessage, type UserMessageInput } from "./protocol";
 
-type CliInput = { sessionId: string; deliverAs: "steer" | "followUp"; message: string };
+type CliInput = { sessionId: string } & Omit<
+  UserMessageInput,
+  "requestId" | "expandPromptTemplates"
+>;
 
-const usage = (): string => "Usage: pi-ipc-send <sessionId> [--after-turn|--follow-up] <message>\n";
+const usage = (): string =>
+  "Usage: pi-ipc-send <sessionId> [--after-turn|--follow-up|--note [--display <label>]] <message>\n";
+
+const modeByFlag = new Map<string, CliInput["deliverAs"]>([
+  ["--note", "note"],
+  ["--follow-up", "followUp"],
+  ["--after-turn", "steer"],
+]);
+
+const isDisplayFlag = (arg: string): boolean => arg === "--display" || arg.startsWith("--display=");
 
 const parseInput = (args: string[]): CliInput | undefined => {
   const [sessionId, ...rest] = args;
   if (!sessionId) return undefined;
-  const followUp = rest.at(0) === "--follow-up";
-  const afterTurn = rest.at(0) === "--after-turn";
-  const message = rest
-    .slice(followUp || afterTurn ? 1 : 0)
-    .join(" ")
-    .trim();
-  return { sessionId, deliverAs: followUp ? "followUp" : "steer", message };
+  const mode = modeByFlag.get(rest[0]);
+  const argsAfterMode = mode ? rest.slice(1) : rest;
+  const hasLabel = mode === "note" && argsAfterMode[0] === "--display";
+  const displayText = hasLabel ? argsAfterMode[1] : undefined;
+  if (hasLabel && (!displayText?.trim() || displayText.startsWith("--"))) return undefined;
+
+  const messageArgs = hasLabel ? argsAfterMode.slice(2) : argsAfterMode;
+  if (messageArgs.some(isDisplayFlag)) return undefined;
+  return {
+    sessionId,
+    deliverAs: mode ?? "steer",
+    displayText,
+    message: messageArgs.join(" ").trim(),
+  };
 };
 
 const readMessage = async (message: string): Promise<string> =>
@@ -28,10 +47,11 @@ const main = async (): Promise<void> => {
   if (!input) throw new Error(usage());
   const message = await readMessage(input.message);
   if (!message) throw new Error(usage());
-  const response = await sendUserMessage(input.sessionId, {
+  const { sessionId, ...request } = input;
+  const response = await sendUserMessage(sessionId, {
+    ...request,
     requestId: randomUUID(),
     message,
-    deliverAs: input.deliverAs,
   });
   if (!response?.ok) throw new Error(JSON.stringify(response ?? { error: "unavailable" }));
   process.stdout.write(`${JSON.stringify(response)}\n`);

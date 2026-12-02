@@ -309,6 +309,18 @@ importers:
         specifier: 4.3.6
         version: 4.3.6
 
+  extensions/telegram:
+    dependencies:
+      '@richardgill/pi-config':
+        specifier: workspace:*
+        version: link:../../packages/pi-config
+      '@sinclair/typebox':
+        specifier: 0.34.49
+        version: 0.34.49
+      zod:
+        specifier: 4.3.6
+        version: 4.3.6
+
   extensions/thinking-toggle:
     dependencies:
       '@earendil-works/pi-coding-agent':

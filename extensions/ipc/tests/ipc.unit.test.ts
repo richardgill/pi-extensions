@@ -100,14 +100,14 @@ const createContext = ({
   sessionId = randomUUID(),
   leafId = randomUUID(),
 }: {
-  idle?: boolean;
+  idle?: boolean | (() => boolean);
   entries?: unknown[];
   sessionId?: string;
   leafId?: string;
 } = {}): ExtensionContext =>
   ({
     cwd: "/tmp/project",
-    isIdle: () => idle,
+    isIdle: () => (typeof idle === "function" ? idle() : idle),
     sessionManager: {
       getEntries: () => entries,
       getSessionId: () => sessionId,
@@ -125,7 +125,7 @@ const emit = async (
 };
 
 type ParentHarnessOptions = {
-  idle?: boolean;
+  idle?: boolean | (() => boolean);
   entries?: unknown[];
   sessionId?: string;
   env?: NodeJS.ProcessEnv;
@@ -240,6 +240,21 @@ describe("parseUserMessageRequest", () => {
     deliverAs: "steer",
     expandPromptTemplates: true,
     ...overrides,
+  });
+
+  it("allows bounded display text only for notes", () => {
+    const labeledNote = request({ deliverAs: "note", displayText: "Build passed\nSee Telegram" });
+    expect(parseUserMessageRequest(JSON.stringify(labeledNote))).toEqual(labeledNote);
+    for (const invalid of [
+      { ...labeledNote, deliverAs: "steer" },
+      { ...labeledNote, deliverAs: "followUp" },
+      { ...labeledNote, displayText: null },
+      { ...labeledNote, displayText: " " },
+      { ...labeledNote, displayText: "x".repeat(769) },
+      { ...labeledNote, displayText: "text\x1b[31m" },
+    ]) {
+      expect(parseUserMessageRequest(JSON.stringify(invalid))).toBeUndefined();
+    }
   });
 
   it("defaults prompt expansion and rejects malformed requests", () => {
@@ -433,6 +448,115 @@ describe("inbound user messages", () => {
     await harness.shutdown();
   });
 
+  it("immediately appends idle notes as visible custom messages without expanding commands", async () => {
+    const harness = await startParentHarness();
+    const request = {
+      requestId: randomUUID(),
+      message: "/skill:review",
+      deliverAs: "note",
+    } as const;
+
+    await expect(harness.sendUserMessage(request)).resolves.toEqual({
+      version: 1,
+      requestId: request.requestId,
+      ok: true,
+      delivery: "note",
+    });
+    expect(harness.fake.messages).toEqual([
+      {
+        message: {
+          customType: "pi-ipc.external-note",
+          content: "External note:\n/skill:review",
+          display: true,
+        },
+        options: { triggerTurn: false },
+      },
+    ]);
+    expect(harness.fake.userMessages).toEqual([]);
+    await harness.shutdown();
+  });
+
+  it("renders a supplied label without changing the note's model content", async () => {
+    const harness = await startParentHarness();
+    await harness.sendUserMessage({
+      requestId: randomUUID(),
+      message: "See build 414; only the integration job changed.",
+      deliverAs: "note",
+      displayText: "Build passed",
+    });
+    const message = {
+      role: "custom",
+      timestamp: 0,
+      customType: "pi-ipc.external-note",
+      display: true,
+      content: "External note:\nSee build 414; only the integration job changed.",
+      details: { displayText: "Build passed" },
+    } as const;
+    expect(harness.fake.messages).toEqual([
+      {
+        message: {
+          customType: message.customType,
+          content: message.content,
+          display: true,
+          details: message.details,
+        },
+        options: { triggerTurn: false },
+      },
+    ]);
+    const render = harness.fake.renderers.get(message.customType)!;
+    const options = { expanded: false, outputPad: 0 };
+    const theme = { fg: (_color: string, text: string) => text } as never;
+    expect(
+      render(message, options, theme)
+        ?.render(200)
+        .map((line) => line.trimEnd()),
+    ).toEqual(["Build passed"]);
+    expect(render({ ...message, details: undefined }, options, theme)).toBeUndefined();
+    await harness.shutdown();
+  });
+
+  it("waits for the full run and flushes accepted notes in order, once", async () => {
+    let idle = false;
+    const harness = await startParentHarness({ idle: () => idle });
+    const { sendUserMessage, fake, ctx } = harness;
+    const first = { requestId: randomUUID(), message: "first", deliverAs: "note" } as const;
+
+    const ack = await sendUserMessage(first);
+    expect(ack).toMatchObject({ ok: true, delivery: "note" });
+    expect(await sendUserMessage(first)).toEqual(ack);
+    await sendUserMessage({ ...first, requestId: randomUUID(), message: "second" });
+    await emit(fake, "turn_end", ctx);
+    await emit(fake, "agent_end", ctx);
+    expect(fake.messages).toEqual([]);
+
+    idle = true;
+    await emit(fake, "agent_settled", ctx);
+    await emit(fake, "agent_settled", ctx);
+    expect(fake.messages).toEqual(
+      ["first", "second"].map((note) => ({
+        message: {
+          customType: "pi-ipc.external-note",
+          content: `External note:\n${note}`,
+          display: true,
+        },
+        options: { triggerTurn: false },
+      })),
+    );
+    expect(fake.userMessages).toEqual([]);
+    await harness.shutdown();
+  });
+
+  it("does not carry a pending note into the next session", async () => {
+    const harness = await startParentHarness({ idle: false });
+    await harness.sendUserMessage({ requestId: randomUUID(), message: "old", deliverAs: "note" });
+    await harness.shutdown();
+    const next = createContext();
+    await emit(harness.fake, "session_start", next);
+    await emit(harness.fake, "agent_settled", next);
+    expect(harness.fake.messages).toEqual([]);
+    await emit(harness.fake, "session_shutdown", next);
+  });
+
   it("deduplicates request IDs and ignores malformed or oversized frames", async () => {
     const harness = await startParentHarness();
     const requestId = randomUUID();
@@ -448,6 +572,29 @@ describe("inbound user messages", () => {
     expect(await rawExchange(harness.socketPath, ["{}"]).then((response) => response)).toBe("");
     expect(await rawExchange(harness.socketPath, ["x".repeat(4097)])).toBe("");
     await harness.shutdown();
+  });
+
+  testCases.each([
+    ["--display", "label", "would be a prompt"],
+    ["--after-turn", "--display", "label"],
+    ["--follow-up", "--display=label", "would be a prompt"],
+    ["--note", "--display"],
+  ])("rejects invalid CLI display flags (%s)", async (...args) => {
+    const cli = new URL("../src/cli.ts", import.meta.url);
+    const child = spawn(
+      process.execPath,
+      ["--import", "tsx", cli.pathname, randomUUID(), ...args],
+      {
+        stdio: ["ignore", "ignore", "pipe"],
+      },
+    );
+    let stderr = "";
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const [code] = await once(child, "close");
+    expect(code).toBe(1);
+    expect(stderr).toContain("Usage: pi-ipc-send");
   });
 
   it("rejects stale requests after shutdown without using Pi APIs", async () => {
