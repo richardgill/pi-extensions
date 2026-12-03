@@ -231,6 +231,15 @@ importers:
         specifier: 4.3.6
         version: 4.3.6
 
+  extensions/slack:
+    dependencies:
+      '@richardgill/pi-config':
+        specifier: workspace:*
+        version: link:../../packages/pi-config
+      zod:
+        specifier: 4.3.6
+        version: 4.3.6
+
   extensions/speed:
     dependencies:
       '@earendil-works/pi-ai':

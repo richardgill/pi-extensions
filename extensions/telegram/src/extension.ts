@@ -1,20 +1,23 @@
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
+import { z } from "zod";
 import type { TelegramApi } from "./api";
 import { poll } from "./poll";
-import { listenForPosts } from "./post";
 import { buildPrompt, type TelegramMessage } from "./prompt";
 import { openState } from "./state";
 import { createTurn } from "./turn";
 
 type Options = { api: TelegramApi; allowedUserId: number; botId: string; env?: NodeJS.ProcessEnv };
 const NEW_COMMAND = "telegram-new-session";
+// pi-ipc emits this once per accepted note, on arrival, even while Pi is busy.
+const NOTE_RECEIVED_EVENT = "pi-ipc:note";
+const noteSchema = z.object({ message: z.string(), displayText: z.string().optional() });
 
 export const telegram = (pi: ExtensionAPI, { api, allowedUserId, botId, env }: Options): void => {
   const turn = createTurn(pi, api, allowedUserId);
   let controller: AbortController | undefined;
-  let closeSession: (() => Promise<void>) | undefined;
+  let closeSession: (() => void) | undefined;
   let finishNew: ((reply: string) => void) | undefined;
 
   // Only a command context can create a session. Do not expose arbitrary Pi commands to Telegram.
@@ -97,31 +100,27 @@ export const telegram = (pi: ExtensionAPI, { api, allowedUserId, botId, env }: O
 
   pi.on("session_start", async (_event, ctx) => {
     const state = openState(botId, env);
-    const sessionId = ctx.sessionManager.getSessionId();
     const session = new AbortController();
     controller = session;
     const { signal } = session;
-    const closePosts = await listenForPosts({
-      runtimeDir: state.runtimeDir,
-      sessionId,
-      signal,
-      post: (text, signal) => api.sendText(allowedUserId, text, signal),
+    const withdrawSessionId = state.publishSessionId(ctx.sessionManager.getSessionId());
+    // Notes are display text shared with the Pi transcript, so send them literally.
+    const stopNotes = pi.events.on(NOTE_RECEIVED_EVENT, (data) => {
+      const note = noteSchema.safeParse(data);
+      if (!note.success) return;
+      const text = note.data.displayText ?? note.data.message;
+      void api.sendPlainText(allowedUserId, text, signal).catch((error: unknown) => {
+        if (signal.aborted) return;
+        const reason = error instanceof Error ? error.message : "unknown error";
+        // Polling clears this status on its next successful update.
+        ctx.ui.setStatus("telegram", `Could not forward a note: ${reason}`);
+        ctx.ui.notify(`Could not forward the note to Telegram: ${reason}`, "error");
+      });
     });
-    try {
-      signal.throwIfAborted();
-      const withdrawSessionId = state.publishSessionId(sessionId);
-      closeSession = async () => {
-        try {
-          withdrawSessionId();
-        } finally {
-          await closePosts();
-        }
-      };
-    } catch (error) {
-      session.abort();
-      await closePosts();
-      throw error;
-    }
+    closeSession = () => {
+      stopNotes();
+      withdrawSessionId();
+    };
     void poll({
       api,
       allowedUserId,
@@ -144,6 +143,6 @@ export const telegram = (pi: ExtensionAPI, { api, allowedUserId, botId, env }: O
     controller?.abort();
     const close = closeSession;
     closeSession = undefined;
-    await close?.();
+    close?.();
   });
 };

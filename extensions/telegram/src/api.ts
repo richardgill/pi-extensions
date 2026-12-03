@@ -13,6 +13,7 @@ type ApiResponse<T> = {
 };
 
 const MAX_MESSAGE_LENGTH = 32768;
+const MAX_PLAIN_TEXT_LENGTH = 4096;
 
 const splitMarkdown = (markdown: string): string[] => {
   if (markdown.length <= MAX_MESSAGE_LENGTH) return [markdown];
@@ -100,6 +101,17 @@ export const createApi = (token: string, request = fetch) => {
     }
   };
 
+  // No parse_mode: text is shown literally, and Telegram still links URLs.
+  const sendPlainText = async (chatId: number, text: string, signal?: AbortSignal) => {
+    const limited =
+      text.length > MAX_PLAIN_TEXT_LENGTH ? `${text.slice(0, MAX_PLAIN_TEXT_LENGTH - 1)}…` : text;
+    await call(
+      "sendMessage",
+      { chat_id: chatId, text: limited, link_preview_options: { is_disabled: true } },
+      signal,
+    );
+  };
+
   const sendAttachment = async (
     chatId: number,
     path: string,
@@ -111,7 +123,7 @@ export const createApi = (token: string, request = fetch) => {
     await call("sendDocument", form, signal);
   };
 
-  return { call, download, sendText, sendAttachment };
+  return { call, download, sendText, sendPlainText, sendAttachment };
 };
 
 export type TelegramApi = ReturnType<typeof createApi>;

@@ -99,6 +99,8 @@ const rememberResponse = (
 };
 
 const NOTE_TYPE = "pi-ipc.external-note";
+// Emitted on pi.events once per accepted note, on arrival, before it waits for an idle session.
+export const NOTE_RECEIVED_EVENT = "pi-ipc:note";
 type NoteDetails = { displayText: string };
 type Note = Pick<UserMessageRequest, "message" | "displayText">;
 
@@ -130,7 +132,9 @@ const deliverUserMessage = (
   const { deliverAs, expandPromptTemplates, message } = request;
   const idle = ctx.isIdle();
   if (deliverAs === "note") {
-    notes.push({ message, displayText: request.displayText });
+    const note: Note = { message, displayText: request.displayText };
+    notes.push(note);
+    pi.events.emit(NOTE_RECEIVED_EVENT, note);
     if (idle) flushNotes(pi, notes);
     return "note";
   }

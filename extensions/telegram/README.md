@@ -34,28 +34,18 @@ This adds the bridge to the session without disabling normal Pi configuration or
 
 ## Post from a local job
 
-The running bridge accepts Markdown notifications over its private Unix socket. It checks the addressed session ID and posts to the configured DM as a Telegram Rich Message, just like agent replies, even while Pi is busy. Posting does not send anything to the model. The sender needs the same Unix user and `XDG_RUNTIME_DIR`, Node 24+, and the dependencies from `pnpm install --frozen-lockfile`. It does not read `telegram.jsonc` or need a bot token.
-
-From the repository root:
+Local jobs send a [pi-ipc](../ipc/README.md#inbound-user-messages) note to the bridge session; load `pi-ipc` in the same Pi process (add `-e "$PWD/extensions/ipc/src/index.ts"` to the launcher if not already loaded). The bridge forwards each note to the configured DM as soon as it arrives, even while Pi is busy. The note's `--display` text is what reaches Telegram (the note message if there is none); the message itself is model context for later replies.
 
 ```sh
 IFS= read -r session_id < "$XDG_RUNTIME_DIR/pi-telegram/session-id" || exit 1
-node --import tsx ./extensions/telegram/src/post-cli.ts "$session_id" '**Nightly build passed.**'
-# Or pipe Markdown on stdin with no text argument.
+pi-ipc-send "$session_id" --note \
+  --display $'org/my_repo#7 · PR comment · @octo\nhttps://github.com/org/my_repo/pull/7' \
+  'PR 7 got a review comment asking for a test; CI is green.'
 ```
 
-The sender prints `ACK` only once Telegram confirms the send. No ACK produces a nonzero exit; there is no direct Telegram fallback or automatic caller retry. Text must be nonblank and at most 4096 UTF-16 code units.
+The display text is shared with the Pi transcript, so it is sent as plain text (no Markdown parsing, link previews off; Telegram still links URLs). Write it as plain text without Markdown escapes. One accepted note produces one message (pi-ipc deduplicates retried request IDs). A note ACK means pi-ipc accepted the note, not that Telegram did; a failed send is retried briefly, then reported in Pi's status line and as a notification.
 
-To also inform Pi, load `pi-ipc` in the same Pi process (add `-e "$PWD/extensions/ipc/src/index.ts"` to the launcher if not already loaded). After the successful post, use the **same ID** for the separate note:
-
-```sh
-printf '%s\n' 'Build 414 passed on main; no action needed.' | \
-  node --import tsx ./extensions/ipc/src/cli.ts "$session_id" --note --display 'Nightly build passed.'
-```
-
-The bridge publishes `session-id` atomically after opening the listener, replaces it on `/new`, and withdraws it on orderly shutdown. Re-read it for each new notification; don't infer it from saved sessions. A replacement rejects posts and notes targeting the old session. A post already delivered when Pi shuts down cannot be undone, and the companion note may fail if Pi switches sessions in between. An abrupt exit can leave a stale pointer. See [pi-ipc](../ipc/README.md#inbound-user-messages) for note delivery and persistence semantics.
-
-TypeScript callers can import `postTelegramText({ sessionId, text })` from `./src/post.ts`; it returns whether the post was acknowledged.
+The bridge publishes `session-id` atomically on session start, replaces it on `/new`, and withdraws it on orderly shutdown. Re-read it for each notification; don't infer it from saved sessions. A replacement session rejects notes targeting the old one. An abrupt exit can leave a stale pointer. See [pi-ipc](../ipc/README.md#inbound-user-messages) for note delivery and persistence semantics.
 
 ## Test
 

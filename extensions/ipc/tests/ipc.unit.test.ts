@@ -19,6 +19,7 @@ import {
   eventKey,
   ipc,
   MESSAGE_TYPE,
+  NOTE_RECEIVED_EVENT,
   PARENT_SESSION_ENV,
   parseEnvelope,
   parseUserMessageRequest,
@@ -46,6 +47,7 @@ type FakePi = {
   userMessages: SentMessage[];
   renderers: Map<string, MessageRenderer<unknown>>;
   exec: ReturnType<typeof vi.fn>;
+  events: { channel: string; data: unknown }[];
 };
 
 const tempDirs: string[] = [];
@@ -79,8 +81,10 @@ const createPi = (
   const userMessages: SentMessage[] = [];
   const renderers = new Map<string, MessageRenderer<unknown>>();
   const exec = vi.fn(async () => execResult);
+  const events: { channel: string; data: unknown }[] = [];
   const api = {
     exec,
+    events: { emit: (channel: string, data: unknown) => events.push({ channel, data }) },
     on: (event: string, handler: Handler) =>
       handlers.set(event, [...(handlers.get(event) ?? []), handler]),
     appendEntry: (customType: string, data: unknown) => receipts.push({ customType, data }),
@@ -91,7 +95,7 @@ const createPi = (
       userMessages.push({ message, options }),
   } as unknown as ExtensionAPI;
 
-  return { api, handlers, receipts, messages, userMessages, renderers, exec };
+  return { api, handlers, receipts, messages, userMessages, renderers, exec, events };
 };
 
 const createContext = ({
@@ -543,6 +547,30 @@ describe("inbound user messages", () => {
       })),
     );
     expect(fake.userMessages).toEqual([]);
+    await harness.shutdown();
+  });
+
+  it("announces each accepted note on arrival, even while busy", async () => {
+    const harness = await startParentHarness({ idle: false });
+    const note = {
+      requestId: randomUUID(),
+      message: "Build 414 failed in the integration job.",
+      deliverAs: "note",
+      displayText: "Build failed\nhttps://github.com/org/repo/actions/runs/414",
+    } as const;
+
+    await harness.sendUserMessage(note);
+    await harness.sendUserMessage(note);
+    await harness.sendUserMessage({ requestId: randomUUID(), message: "plain", deliverAs: "note" });
+    await harness.sendUserMessage({ requestId: randomUUID(), message: "go", deliverAs: "steer" });
+    expect(harness.fake.messages).toEqual([]);
+    expect(harness.fake.events).toEqual([
+      {
+        channel: NOTE_RECEIVED_EVENT,
+        data: { message: note.message, displayText: note.displayText },
+      },
+      { channel: NOTE_RECEIVED_EVENT, data: { message: "plain", displayText: undefined } },
+    ]);
     await harness.shutdown();
   });
 
