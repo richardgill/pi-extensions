@@ -232,7 +232,8 @@ const startIpc = async (events: EventBus, sessionId: string, isIdle: () => boole
     appendEntry: () => undefined,
     sendMessage: () => undefined,
     events,
-  } as unknown as ExtensionAPI;
+    // Typed from ipc itself: CI installs the latest Pi at the root, but ipc resolves its own copy.
+  } as unknown as Parameters<typeof ipc>[0];
   const ctx = {
     isIdle,
     sessionManager: {
