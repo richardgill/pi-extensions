@@ -26,16 +26,20 @@ When upgrading, remove `liveEventsDir` from `ipc.jsonc` and replace any `PI_DELE
 
 ## Inbound user messages
 
-The per-session private socket also accepts versioned `user_message` requests. `requestId` is required and bounded; retries with the same ID return the original response without delivering twice. Requests have non-empty `message`, `deliverAs: "steer" | "followUp"`, and optional `expandPromptTemplates`, which defaults to `true`.
+The per-session private socket also accepts versioned `user_message` requests. `requestId` is required and bounded; retries with the same ID return the original response without delivering twice. Requests have non-empty `message`, `deliverAs: "steer" | "followUp" | "note"`, and optional `expandPromptTemplates`, which defaults to `true`. Only notes may carry optional `displayText`.
 
 With the private package installed or linked, send from the command line:
 
 ```sh
-pi-ipc-send <sessionId> [--after-turn|--follow-up] <message>
+pi-ipc-send <sessionId> [--after-turn|--follow-up|--note [--display <label>]] <message>
 printf 'Review the changes.' | pi-ipc-send <sessionId>
+printf 'The build passed.' | pi-ipc-send <sessionId> --note
+printf 'Build 414 passed; no action needed.' | pi-ipc-send <sessionId> --note --display 'Build passed'
 ```
 
-`--after-turn` is the default and sends a `steer`; `--follow-up` queues until the current agent run finishes. It prints the JSON response and exits nonzero when delivery is unavailable.
+`--after-turn` is the default and sends a `steer`; `--follow-up` queues until the current agent run finishes. `--note` appends an `External note:` message to the transcript and future model context without starting or steering a run. Notes are shown immediately when idle, or in arrival order when the full run settles. Notes are literal text; commands, skills, and prompt templates are not expanded. `--display` replaces only what Pi's transcript renders, not the model content. Both are stored on the same note. Labels must be nonblank, at most 768 UTF-8 bytes, and have no control characters except tabs or newlines.
+
+The command prints the JSON response and exits nonzero when delivery is unavailable. A note ACK means accepted, not necessarily shown or written to disk. Notes waiting on a run are kept in memory. On a brand-new session Pi does not create its session file until the first conversation message, so an idle note is visible immediately but is only saved to disk once that conversation begins.
 
 Use the exported sender API rather than deriving socket paths:
 
@@ -49,7 +53,7 @@ const response = await sendUserMessage(sessionId, {
 });
 ```
 
-Successful responses include `delivery: "immediate" | "steer" | "followUp"`. Idle sessions deliver immediately; busy sessions use `steer` after the current assistant turn and tools, or `followUp` after the current agent run. Malformed or oversized frames are disconnected without a response. Delegate notifications retain their existing `ACK` response.
+Successful responses include `delivery: "immediate" | "steer" | "followUp" | "note"`. Idle sessions deliver prompts immediately; busy sessions use `steer` after the current assistant turn and tools, or `followUp` after the current agent run. Notes return `delivery: "note"` regardless of whether they were buffered. Malformed or oversized frames are disconnected without a response. Delegate notifications retain their existing `ACK` response.
 
 ## Manual smoke test
 

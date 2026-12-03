@@ -24,6 +24,10 @@
     "extensions/speed": {
       "entry": ["tests/**/*.{unit,integration,e2e}.test.ts"]
     },
+    "extensions/telegram": {
+      "entry": ["src/index.ts", "src/post-cli.ts", "tests/**/*.{unit,integration,e2e}.test.ts"],
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
+    },
     "extensions/tmux-bash": {
       "entry": ["src/index.ts"],
       "project": ["src/**/*.ts"]

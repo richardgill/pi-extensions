@@ -1,4 +1,9 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  MessageRenderer,
+} from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 
 import { IpcConfigSchema, type IpcConfig, type IpcConfigInput } from "./config";
 import {
@@ -93,6 +98,49 @@ const rememberResponse = (
   return response;
 };
 
+const NOTE_TYPE = "pi-ipc.external-note";
+type NoteDetails = { displayText: string };
+type Note = Pick<UserMessageRequest, "message" | "displayText">;
+
+const noteRenderer: MessageRenderer<NoteDetails> = (message, { outputPad }, theme) => {
+  const label = message.details?.displayText;
+  if (label) return new Text(theme.fg("accent", label), outputPad, 0);
+};
+
+const flushNotes = (pi: ExtensionAPI, notes: Note[]): void => {
+  for (const { message, displayText } of notes.splice(0)) {
+    pi.sendMessage(
+      {
+        customType: NOTE_TYPE,
+        content: `External note:\n${message}`,
+        display: true,
+        ...(displayText === undefined ? {} : { details: { displayText } }),
+      },
+      { triggerTurn: false },
+    );
+  }
+};
+
+const deliverUserMessage = (
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  request: UserMessageRequest,
+  notes: Note[],
+): "immediate" | UserMessageRequest["deliverAs"] => {
+  const { deliverAs, expandPromptTemplates, message } = request;
+  const idle = ctx.isIdle();
+  if (deliverAs === "note") {
+    notes.push({ message, displayText: request.displayText });
+    if (idle) flushNotes(pi, notes);
+    return "note";
+  }
+
+  if (idle) flushNotes(pi, notes);
+  const options = idle ? { expandPromptTemplates } : { deliverAs, expandPromptTemplates };
+  pi.sendUserMessage(message, options);
+  return idle ? "immediate" : deliverAs;
+};
+
 const injectNotification = async (
   pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -111,6 +159,7 @@ const injectNotification = async (
 
 export const ipc = (pi: ExtensionAPI, options: IpcOptions = {}): void => {
   pi.registerMessageRenderer<DelegateNotificationDetails>(MESSAGE_TYPE, notificationRenderer);
+  pi.registerMessageRenderer(NOTE_TYPE, noteRenderer);
 
   const { inspectionCommand, inspectionTimeoutMs, supervisionPrompt } = options;
   const config = IpcConfigSchema.parse({
@@ -130,7 +179,7 @@ export const ipc = (pi: ExtensionAPI, options: IpcOptions = {}): void => {
   let activeSessionId: string | undefined;
   let sessionController: AbortController | undefined;
   let eventKeys = new Set<string>();
-  let userMessageResponses = new Map<string, UserMessageResponse>();
+  let notes: Note[] = [];
 
   pi.on("session_start", async (_event, ctx) => {
     const previousReceiver = receiver;
@@ -138,7 +187,8 @@ export const ipc = (pi: ExtensionAPI, options: IpcOptions = {}): void => {
     sessionController?.abort();
     const controller = new AbortController();
     sessionController = controller;
-    userMessageResponses = new Map();
+    const userMessageResponses = new Map<string, UserMessageResponse>();
+    notes = [];
     await previousReceiver?.close();
     const ownSessionId = ctx.sessionManager.getSessionId();
     activeSessionId = ownSessionId;
@@ -169,16 +219,8 @@ export const ipc = (pi: ExtensionAPI, options: IpcOptions = {}): void => {
               error: "shutting_down",
             });
           }
-          const isIdle = ctx.isIdle();
-          const delivery = isIdle ? "immediate" : request.deliverAs;
-          const userMessageOptions = isIdle
-            ? { expandPromptTemplates: request.expandPromptTemplates }
-            : {
-                deliverAs: request.deliverAs,
-                expandPromptTemplates: request.expandPromptTemplates,
-              };
           try {
-            pi.sendUserMessage(request.message, userMessageOptions);
+            const delivery = deliverUserMessage(pi, ctx, request, notes);
             return rememberResponse(userMessageResponses, {
               version: 1,
               requestId: request.requestId,
@@ -211,6 +253,8 @@ export const ipc = (pi: ExtensionAPI, options: IpcOptions = {}): void => {
   pi.on("agent_settled", async (_event, ctx) => {
     const childSessionId = ctx.sessionManager.getSessionId();
     const leafId = ctx.sessionManager.getLeafId();
+    // agent_end can precede a retry or continuation; only flush once Pi is idle.
+    if (childSessionId === activeSessionId && ctx.isIdle()) flushNotes(pi, notes);
     if (!parentSocket || !leafId || !childTaskSlug) return;
 
     await sendEnvelope(
@@ -234,6 +278,7 @@ export const ipc = (pi: ExtensionAPI, options: IpcOptions = {}): void => {
     const ownedReceiver = receiver;
     receiver = undefined;
     activeSessionId = undefined;
+    notes = [];
     sessionController?.abort();
     sessionController = undefined;
     await ownedReceiver?.close();

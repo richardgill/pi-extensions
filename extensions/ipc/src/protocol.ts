@@ -8,6 +8,7 @@ export const TASK_SLUG_ENV = "PI_TASK_SLUG";
 
 const MAX_MESSAGE_BYTES = 4096;
 const MAX_USER_MESSAGE_BYTES = 3072;
+const MAX_NOTE_DISPLAY_BYTES = 768;
 const ACK = "ACK";
 const MAX_RESPONSE_BYTES = 512;
 const SOCKET_PATH_LIMIT = 100;
@@ -27,13 +28,20 @@ export type DelegateSettledEnvelope = {
   timestamp: number;
 };
 
+const DELIVERY_MODES = ["steer", "followUp", "note"] as const;
+type DeliveryMode = (typeof DELIVERY_MODES)[number];
+
+const isDeliveryMode = (value: unknown): value is DeliveryMode =>
+  DELIVERY_MODES.some((mode) => mode === value);
+
 export type UserMessageRequest = {
   version: 1;
   requestId: string;
   type: "user_message";
   message: string;
-  deliverAs: "steer" | "followUp";
+  deliverAs: DeliveryMode;
   expandPromptTemplates: boolean;
+  displayText?: string;
 };
 
 export type UserMessageResponse =
@@ -41,7 +49,7 @@ export type UserMessageResponse =
       version: 1;
       requestId: string;
       ok: true;
-      delivery: "immediate" | "steer" | "followUp";
+      delivery: "immediate" | DeliveryMode;
     }
   | {
       version: 1;
@@ -115,14 +123,23 @@ export const parseUserMessageRequest = (input: string): UserMessageRequest | und
       "message",
       "deliverAs",
       "expandPromptTemplates",
+      "displayText",
     ]);
-    if (keys.length < 5 || keys.length > 6 || keys.some((key) => !allowedKeys.has(key)))
-      return undefined;
+    if (keys.length < 5 || keys.some((key) => !allowedKeys.has(key))) return undefined;
     if (value.version !== 1 || value.type !== "user_message" || !isId(value.requestId))
       return undefined;
     if (typeof value.message !== "string" || !value.message.trim()) return undefined;
     if (Buffer.byteLength(value.message) > MAX_USER_MESSAGE_BYTES) return undefined;
-    if (value.deliverAs !== "steer" && value.deliverAs !== "followUp") return undefined;
+    if (!isDeliveryMode(value.deliverAs)) return undefined;
+    if (
+      value.displayText !== undefined &&
+      (value.deliverAs !== "note" ||
+        typeof value.displayText !== "string" ||
+        !value.displayText.trim() ||
+        Buffer.byteLength(value.displayText) > MAX_NOTE_DISPLAY_BYTES ||
+        /\p{Cc}/u.test(value.displayText.replaceAll(/[\t\n]/g, "")))
+    )
+      return undefined;
     if (
       value.expandPromptTemplates !== undefined &&
       typeof value.expandPromptTemplates !== "boolean"
@@ -148,9 +165,7 @@ const parseResponse = (input: string, requestId: string): UserMessageResponse | 
       value.ok === true &&
       keys.length === successKeys.length &&
       keys.every((key) => successKeys.includes(key)) &&
-      (value.delivery === "immediate" ||
-        value.delivery === "steer" ||
-        value.delivery === "followUp")
+      (value.delivery === "immediate" || isDeliveryMode(value.delivery))
     ) {
       return value as UserMessageResponse;
     }
