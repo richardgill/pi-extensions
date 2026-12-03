@@ -145,6 +145,39 @@ const startBridge = async (mock = createMockTelegram(), events?: EventBus) => {
   return { mock, pi, env };
 };
 
+testCases.each([
+  { name: "delegate completion", customType: "pi-ipc.delegate-settled", mirrored: true },
+  { name: "unrelated notification", customType: "other-extension", mirrored: false },
+  { name: "terminal prompt", customType: undefined, mirrored: false },
+])(
+  "mirrors only eligible runs started outside Telegram: $name",
+  async ({ customType, mirrored }) => {
+    const { mock, pi } = await startBridge();
+
+    pi.emit(
+      "before_agent_start",
+      customType ? { messageType: "custom", message: { customType } } : { messageType: "user" },
+    );
+    pi.emit("agent_start");
+    pi.endAssistant("Not yet settled");
+    expect(mock.richMessages()).toEqual([]);
+
+    pi.endAssistant("The delegate finished");
+    pi.settle();
+    pi.settle();
+    expect(mock.richMessages()).toEqual(
+      mirrored
+        ? [
+            {
+              method: "sendRichMessage",
+              body: { chat_id: userId, rich_message: { markdown: "The delegate finished" } },
+            },
+          ]
+        : [],
+    );
+  },
+);
+
 it("authorizes one DM, groups albums across polls, steers, and sends only settled answer text", async () => {
   const { mock, pi } = await startBridge(createMockTelegram(5));
 

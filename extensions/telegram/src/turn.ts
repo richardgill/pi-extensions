@@ -28,8 +28,13 @@ const startRun = (api: TelegramApi, chatId: number, signal: AbortSignal): Run =>
   };
 };
 
-export const createTurn = (pi: ExtensionAPI, api: TelegramApi, chatId: number) => {
-  let pending: { text: string; signal: AbortSignal } | undefined;
+export const createTurn = (
+  pi: ExtensionAPI,
+  api: TelegramApi,
+  chatId: number,
+  sessionSignal: () => AbortSignal | undefined,
+) => {
+  let pending: { text?: string; signal: AbortSignal } | undefined;
   let active: Run | undefined;
 
   const stopRun = () => {
@@ -49,7 +54,13 @@ export const createTurn = (pi: ExtensionAPI, api: TelegramApi, chatId: number) =
     }
   });
   pi.on("before_agent_start", (event) => {
-    if ("messageType" in event && event.messageType === "custom") pending = undefined;
+    // Native Pi exposes the opening custom message before the SDK types do.
+    if (!("messageType" in event) || event.messageType !== "custom") return;
+    pending = undefined;
+    const message = "message" in event ? (event.message as { customType: string }) : undefined;
+    if (message?.customType !== "pi-ipc.delegate-settled") return;
+    const signal = sessionSignal();
+    if (signal && !signal.aborted) pending = { signal };
   });
   pi.on("agent_start", () => {
     if (pending && !active) active = startRun(api, chatId, pending.signal);

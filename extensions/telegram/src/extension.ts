@@ -15,8 +15,8 @@ const NOTE_RECEIVED_EVENT = "pi-ipc:note";
 const noteSchema = z.object({ message: z.string(), displayText: z.string().optional() });
 
 export const telegram = (pi: ExtensionAPI, { api, allowedUserId, botId, env }: Options): void => {
-  const turn = createTurn(pi, api, allowedUserId);
   let controller: AbortController | undefined;
+  const turn = createTurn(pi, api, allowedUserId, () => controller?.signal);
   let closeSession: (() => void) | undefined;
   let finishNew: ((reply: string) => void) | undefined;
 

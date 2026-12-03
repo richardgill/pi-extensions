@@ -29,7 +29,7 @@ This adds the bridge to the session without disabling normal Pi configuration or
 
 - DMs start a run or steer the current one. `/new` replaces the session when idle; `/stop` aborts the current run. Other Pi extension commands must be run in Pi. Skills and prompt templates are expanded by Pi as usual.
 - Photos and image documents are included as model image input. Albums are grouped using a short poll for additional items. Animations, audio, voice, videos and documents are also saved as local files for Pi to use; there is no transcription. Downloaded files live in private temp directories and are not removed on session replacement, so references keep working until the host cleans its temp files.
-- The bridge shows typing and sends just the final assistant text or an error. Replies are Telegram Rich Messages with Markdown. Long replies are split at available text boundaries; formatting may not span chunks.
+- The bridge shows typing and sends just the final assistant text or an error. It also sends Pi's final reply when a delegate completion starts a new run, but does not mirror ordinary terminal turns. Replies are Telegram Rich Messages with Markdown. Long replies are split at available text boundaries; formatting may not span chunks.
 - `telegram_attach({ path: "./report.pdf" })` sends the named file as a document to the configured DM. It is an explicit tool call, not an automatic upload of tool results.
 
 ## Post from a local job
