@@ -37,7 +37,16 @@ printf 'The build passed.' | pi-ipc-send <sessionId> --note
 printf 'Build 414 passed; no action needed.' | pi-ipc-send <sessionId> --note --display 'Build passed'
 ```
 
-`--after-turn` is the default and sends a `steer`; `--follow-up` queues until the current agent run finishes. `--note` appends an `External note:` message to the transcript and future model context without starting or steering a run. Notes are shown immediately when idle, or in arrival order when the full run settles. Notes are literal text; commands, skills, and prompt templates are not expanded. `--display` replaces only what Pi's transcript renders, not the model content. Both are stored on the same note. Labels must be nonblank, at most 768 UTF-8 bytes, and have no control characters except tabs or newlines.
+| Flag | Delivery | Effect |
+|---|---|---|
+| `--after-turn` (default) | `steer` | Starts a turn when idle, otherwise steers after the current assistant turn |
+| `--follow-up` | `followUp` | Queued until the current agent run finishes |
+| `--note` | `note` | Adds context to the transcript; never starts or steers a turn |
+| `--display <label>` | with `--note` | Label shown in Pi and forwarded by the Slack and Telegram bridges |
+
+`--note` appends an `External note:` message to the transcript and future model context without starting or steering a run. Notes are shown immediately when idle, or in arrival order when the full run settles. Notes are literal text; commands, skills, and prompt templates are not expanded. `--display` replaces only what Pi's transcript renders, not the model content. Both are stored on the same note. Labels must be nonblank, at most 768 UTF-8 bytes, and have no control characters except tabs or newlines.
+
+Other extensions in the same Pi can react to notes as they arrive, even while Pi is busy: each accepted note is emitted once on `pi.events` as `pi-ipc:note` with `{ message, displayText? }`. For example, the [Slack bridge](../slack/README.md#post-from-a-local-job) forwards them as push notifications.
 
 The command prints the JSON response and exits nonzero when delivery is unavailable. A note ACK means accepted, not necessarily shown or written to disk. Notes waiting on a run are kept in memory. On a brand-new session Pi does not create its session file until the first conversation message, so an idle note is visible immediately but is only saved to disk once that conversation begins.
 

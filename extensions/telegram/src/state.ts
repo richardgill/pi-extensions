@@ -31,7 +31,7 @@ const readIfPresent = (path: string): string | undefined => {
   }
 };
 
-export const runtimeDirectory = (env: NodeJS.ProcessEnv): string => {
+const runtimeDirectory = (env: NodeJS.ProcessEnv): string => {
   const runtime = env.XDG_RUNTIME_DIR;
   if (!runtime || !isAbsolute(runtime))
     throw new Error("Telegram requires an absolute XDG_RUNTIME_DIR");
@@ -48,7 +48,6 @@ export const openState = (botId: string, env: NodeJS.ProcessEnv = process.env) =
     throw new Error(`Invalid Telegram polling cursor: ${cursor}`);
   }
   return {
-    runtimeDir,
     offset: saved === undefined ? undefined : Number(saved),
     saveOffset: (offset: number) => writeAtomically(cursor, String(offset)),
     publishSessionId: (id: string) => {

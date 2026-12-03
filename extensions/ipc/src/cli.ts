@@ -10,7 +10,16 @@ type CliInput = { sessionId: string } & Omit<
 >;
 
 const usage = (): string =>
-  "Usage: pi-ipc-send <sessionId> [--after-turn|--follow-up|--note [--display <label>]] <message>\n";
+  [
+    "Usage: pi-ipc-send <sessionId> [--after-turn|--follow-up|--note [--display <label>]] <message>",
+    "Reads the message from stdin when it is omitted.",
+    "",
+    "  --after-turn       start a turn when idle, otherwise steer after the current turn (default)",
+    "  --follow-up        queue until the current run finishes",
+    "  --note             add context to the transcript; never starts or steers a turn",
+    "  --display <label>  with --note: label shown in Pi and forwarded by the Slack/Telegram bridges",
+    "",
+  ].join("\n");
 
 const modeByFlag = new Map<string, CliInput["deliverAs"]>([
   ["--note", "note"],

@@ -1,13 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type EventBus, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, test as testCases, vi } from "vitest";
 import { createApi } from "../src/api";
 import { telegram } from "../src/extension";
-import { postTelegramText } from "../src/post";
+import { ipc, sendUserMessage } from "../../ipc/src/extension";
 import { buildPrompt, type TelegramMessage } from "../src/prompt";
 
 const userId = 42;
@@ -53,18 +54,23 @@ const createMockTelegram = (maxUpdates = Infinity) => {
     if (method === "getFile")
       return Response.json({ ok: true, result: { file_path: body.file_id } });
     if (method === "photo") return new Response("fake-jpeg");
-    const markdown = (body.rich_message as { markdown?: string } | undefined)?.markdown;
-    if (method === "sendRichMessage" && markdown === "Reject this post") {
+    if (method === "sendMessage" && body.text === "Reject this note") {
       return Response.json({ ok: false, error_code: 400 }, { status: 400 });
     }
     return Response.json({ ok: true, result: true });
   };
   const api = createApi("123:mock-only", fetchMock);
   const richMessages = () => calls.filter(({ method }) => method === "sendRichMessage");
-  return { api, calls, richMessages, updates };
+  const plainMessages = () => calls.filter(({ method }) => method === "sendMessage");
+  return { api, calls, richMessages, plainMessages, updates };
 };
 
-const fakePi = (id: string, cwd: string, startNew?: () => Promise<void>) => {
+const fakePi = (
+  id: string,
+  cwd: string,
+  startNew?: () => Promise<void>,
+  events: EventBus = createEventBus(),
+) => {
   type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
   const commands = new Map<string, Command>();
@@ -101,6 +107,7 @@ const fakePi = (id: string, cwd: string, startNew?: () => Promise<void>) => {
     getCommands: () => Array.from(commands.keys(), (name) => ({ name, source: "extension" })),
     registerTool: (tool: Parameters<ExtensionAPI["registerTool"]>[0]) => tools.push(tool),
     sendUserMessage,
+    events,
   } as unknown as ExtensionAPI;
   const endAssistant = (
     content: string | AssistantMessage["content"],
@@ -128,9 +135,9 @@ const tempDirectory = async () => {
   return root;
 };
 
-const startBridge = async (mock = createMockTelegram()) => {
+const startBridge = async (mock = createMockTelegram(), events?: EventBus) => {
   const root = await tempDirectory();
-  const pi = fakePi("one", root);
+  const pi = fakePi("one", root, undefined, events);
   const env = { XDG_RUNTIME_DIR: root, XDG_STATE_HOME: root };
   telegram(pi.api, { api: mock.api, allowedUserId: userId, botId: "123", env });
   await pi.emit("session_start");
@@ -214,20 +221,70 @@ it("authorizes one DM, groups albums across polls, steers, and sends only settle
   );
 });
 
-it("posts local Markdown as a Rich Message while Pi is busy and only ACKs successful sends", async () => {
-  const { mock, pi, env } = await startBridge();
+// The real pi-ipc extension, sharing the bridge's event bus as extensions do in one Pi.
+const startIpc = async (events: EventBus, sessionId: string, isIdle: () => boolean) => {
+  const runtimeDir = await tempDirectory();
+  const handlers = new Map<string, ((event: unknown, ctx: unknown) => unknown)[]>();
+  const api = {
+    on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) =>
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+    registerMessageRenderer: () => undefined,
+    appendEntry: () => undefined,
+    sendMessage: () => undefined,
+    events,
+    // Typed from ipc itself: CI installs the latest Pi at the root, but ipc resolves its own copy.
+  } as unknown as Parameters<typeof ipc>[0];
+  const ctx = {
+    isIdle,
+    sessionManager: {
+      getEntries: () => [],
+      getSessionId: () => sessionId,
+      getLeafId: () => "leaf",
+    },
+  };
+  const emit = async (event: string) => {
+    for (const handler of handlers.get(event) ?? []) await handler({}, ctx);
+  };
+  ipc(api, { runtimeDir });
+  await emit("session_start");
+  cleanups.push(() => emit("session_shutdown"));
+  return (note: { requestId: string; message: string; displayText?: string }) =>
+    sendUserMessage(sessionId, { ...note, deliverAs: "note" }, { runtimeDir });
+};
+
+it("forwards each pi-ipc note once as plain text, idle or busy", async () => {
+  const events = createEventBus();
+  const { mock, pi } = await startBridge(createMockTelegram(), events);
+  const sendNote = await startIpc(events, "one", () => pi.ctx.isIdle());
+
+  const display = "org/my_repo#7 · PR comment · @octo\nhttps://github.com/org/my_repo/pull/7";
+  const idleNote = { requestId: randomUUID(), message: "Model context", displayText: display };
+  await sendNote(idleNote);
+  await sendNote(idleNote);
   mock.updates.push(update(1, dm(1, { text: "Start a run" })));
   await vi.waitFor(() => expect(pi.ctx.isIdle()).toBe(false));
+  await sendNote({ requestId: randomUUID(), message: "Busy *context* with no label" });
+  await sendNote({ requestId: randomUUID(), message: "Context", displayText: "Reject this note" });
 
-  const post = (text: string) => postTelegramText({ sessionId: "one", text, env });
-  await expect(post("**Local notification**\nwhile busy")).resolves.toBe(true);
-  await expect(post("Reject this post")).resolves.toBe(false);
-  await expect(post("x".repeat(4097))).resolves.toBe(false);
-
-  expect(mock.richMessages().map(({ body }) => body)).toEqual([
-    { chat_id: userId, rich_message: { markdown: "**Local notification**\nwhile busy" } },
-    { chat_id: userId, rich_message: { markdown: "Reject this post" } },
-  ]);
+  const plain = (text: string) => ({
+    chat_id: userId,
+    text,
+    link_preview_options: { is_disabled: true },
+  });
+  await vi.waitFor(() =>
+    expect(mock.plainMessages().map(({ body }) => body)).toEqual([
+      plain(display),
+      plain("Busy *context* with no label"),
+      plain("Reject this note"),
+    ]),
+  );
+  await vi.waitFor(() =>
+    expect(pi.ctx.ui.notify).toHaveBeenCalledWith(
+      "Could not forward the note to Telegram: Telegram sendMessage failed (HTTP 400)",
+      "error",
+    ),
+  );
+  expect(mock.richMessages()).toEqual([]);
   expect(pi.sendUserMessage).toHaveBeenCalledTimes(1);
 });
 
@@ -283,20 +340,11 @@ it("publishes /new's replacement ID and uses the saved cursor", async () => {
   expect(pi.sendUserMessage.mock.calls.map(([msg]) => msg)).toEqual(["/telegram-new-session"]);
   expect(await readFile(pointer, "utf8")).toBe("two\n");
   expect(await readFile(join(env.XDG_STATE_HOME, "pi-telegram/123.offset"), "utf8")).toBe("3\n");
-  const markdowns = () => mock.richMessages().map(({ body }) => body.rich_message);
-  expect(markdowns()).toEqual([{ markdown: "New session started." }]);
-  const post = (sessionId: string) =>
-    postTelegramText({ sessionId, text: "Post to current session", env });
-  await expect(post("one")).resolves.toBe(false);
-  expect(markdowns()).toEqual([{ markdown: "New session started." }]);
-  await expect(post("two")).resolves.toBe(true);
+  expect(mock.richMessages().map(({ body }) => body.rich_message)).toEqual([
+    { markdown: "New session started." },
+  ]);
   await next.emit("session_shutdown");
   await expect(readFile(pointer, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-  await expect(post("two")).resolves.toBe(false);
-  expect(markdowns()).toEqual([
-    { markdown: "New session started." },
-    { markdown: "Post to current session" },
-  ]);
 });
 
 it("uploads a file explicitly and splits long Rich Messages without splitting a character", async () => {
