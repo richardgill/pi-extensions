@@ -64,6 +64,19 @@ const response = await sendUserMessage(sessionId, {
 
 Successful responses include `delivery: "immediate" | "steer" | "followUp" | "note"`. Idle sessions deliver prompts immediately; busy sessions use `steer` after the current assistant turn and tools, or `followUp` after the current agent run. Notes return `delivery: "note"` regardless of whether they were buffered. Malformed or oversized frames are disconnected without a response. Delegate notifications retain their existing `ACK` response.
 
+## Local extension events
+
+`pi-ipc-send <sessionId> --event <topic>` reads one JSON value from stdin, with no arguments after the topic:
+
+```sh
+jq -nc --arg commit "$commit" '{commit: $commit, status: "passed"}' |
+  pi-ipc-send "$session_id" --event build.status
+```
+
+The same socket accepts `{ "version": 1, "type": "event", "topic": "build.status", "payload": ... }`. Topics are 1-128 ASCII characters: an alphanumeric first character followed by letters, digits, or `._:-`. Stdin and the wire frame (including the envelope) are each capped at 4096 UTF-8 bytes. Malformed or oversized input is not acknowledged; the CLI exits nonzero for invalid input or if it cannot obtain an ACK.
+
+A valid event is dispatched on `pi.events` as `pi-ipc:event` with `{ topic, payload }`. Subscribers choose which topics to handle. An ACK means the transport accepted the event for local dispatch, even if no extension subscribes. It does not confirm what a subscriber did. Events are not deduplicated, saved, or sent to the model.
+
 ## Manual smoke test
 
 From the repository root, load only this extension:

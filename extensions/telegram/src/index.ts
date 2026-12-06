@@ -4,6 +4,7 @@ import { loadConfigOrDefault } from "@richardgill/pi-config";
 import { z } from "zod";
 import { createApi } from "./api";
 import { telegram } from "./extension";
+import { createOutboundAudit } from "./state";
 
 const schema = z
   .object({
@@ -21,5 +22,6 @@ export default async (pi: Parameters<typeof telegram>[0]): Promise<void> => {
   ).trim();
   const botId = /^(\d+):[\w-]+$/.exec(token)?.[1];
   if (!botId) throw new Error("Telegram botTokenFile does not contain a bot token");
-  telegram(pi, { api: createApi(token), allowedUserId: config.allowedUserId, botId });
+  const api = createApi(token, fetch, createOutboundAudit());
+  telegram(pi, { api, allowedUserId: config.allowedUserId, botId });
 };

@@ -101,6 +101,7 @@ const rememberResponse = (
 const NOTE_TYPE = "pi-ipc.external-note";
 // Emitted on pi.events once per accepted note, on arrival, before it waits for an idle session.
 export const NOTE_RECEIVED_EVENT = "pi-ipc:note";
+export const IPC_EVENT = "pi-ipc:event";
 type NoteDetails = { displayText: string };
 type Note = Pick<UserMessageRequest, "message" | "displayText">;
 
@@ -212,6 +213,12 @@ export const ipc = (pi: ExtensionAPI, options: IpcOptions = {}): void => {
         );
       },
       {
+        onEvent: (event) => {
+          if (controller.signal.aborted || sessionController !== controller) {
+            throw new Error("Pi IPC session is not active");
+          }
+          pi.events.emit(IPC_EVENT, event);
+        },
         onUserMessage: (request: UserMessageRequest): UserMessageResponse => {
           const previous = userMessageResponses.get(request.requestId);
           if (previous) return previous;

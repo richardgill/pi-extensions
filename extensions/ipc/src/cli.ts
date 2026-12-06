@@ -1,8 +1,15 @@
 #!/usr/bin/env -S node --import tsx
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-import { sendUserMessage, type UserMessageInput } from "./protocol";
+import {
+  MAX_MESSAGE_BYTES,
+  sendEvent,
+  sendUserMessage,
+  socketPathForSession,
+  type UserMessageInput,
+} from "./protocol";
 
 type CliInput = { sessionId: string } & Omit<
   UserMessageInput,
@@ -12,6 +19,7 @@ type CliInput = { sessionId: string } & Omit<
 const usage = (): string =>
   [
     "Usage: pi-ipc-send <sessionId> [--after-turn|--follow-up|--note [--display <label>]] <message>",
+    "       pi-ipc-send <sessionId> --event <topic>  (reads one JSON value from stdin)",
     "Reads the message from stdin when it is omitted.",
     "",
     "  --after-turn       start a turn when idle, otherwise steer after the current turn (default)",
@@ -51,8 +59,38 @@ const parseInput = (args: string[]): CliInput | undefined => {
 const readMessage = async (message: string): Promise<string> =>
   message || (process.stdin.isTTY ? "" : (await readFile("/dev/stdin", "utf8")).trim());
 
+const readEventPayload = async (): Promise<unknown> => {
+  if (process.stdin.isTTY) throw new Error("--event requires a JSON value on stdin");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of process.stdin) {
+    size += chunk.length;
+    if (size > MAX_MESSAGE_BYTES) throw new Error(`Event input exceeds ${MAX_MESSAGE_BYTES} bytes`);
+    chunks.push(chunk);
+  }
+  const input = Buffer.concat(chunks);
+  if (!isUtf8(input)) throw new Error("Invalid UTF-8 on stdin for --event");
+  try {
+    return JSON.parse(input.toString("utf8"));
+  } catch {
+    throw new Error("Invalid JSON on stdin for --event");
+  }
+};
+
 const main = async (): Promise<void> => {
-  const input = parseInput(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const [targetSessionId, mode, topic] = args;
+  if (mode === "--event") {
+    if (args.length !== 3 || !targetSessionId || !topic) throw new Error(usage());
+    const socketPath = socketPathForSession(targetSessionId);
+    const payload = await readEventPayload();
+    if (!(await sendEvent(socketPath, { topic, payload }))) {
+      throw new Error("Pi IPC event was invalid or not acknowledged");
+    }
+    return;
+  }
+
+  const input = parseInput(args);
   if (!input) throw new Error(usage());
   const message = await readMessage(input.message);
   if (!message) throw new Error(usage());

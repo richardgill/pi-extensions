@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { lstat, mkdir, unlink } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
@@ -6,7 +7,7 @@ export const CHILD_ENV = "PI_CHILD";
 export const PARENT_SESSION_ENV = "PI_PARENT_SESSION_ID";
 export const TASK_SLUG_ENV = "PI_TASK_SLUG";
 
-const MAX_MESSAGE_BYTES = 4096;
+export const MAX_MESSAGE_BYTES = 4096;
 const MAX_USER_MESSAGE_BYTES = 3072;
 const MAX_NOTE_DISPLAY_BYTES = 768;
 const ACK = "ACK";
@@ -17,6 +18,7 @@ const INBOUND_TIMEOUT_MS = 1000;
 const MAX_CONNECTIONS = 32;
 const RETRY_DELAYS_MS = [0, 80, 160] as const;
 const ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const TOPIC_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const TASK_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,11}[a-z0-9])?$/;
 export const DEFAULT_RUNTIME_DIR = `/tmp/pi-ipc-${process.getuid?.() ?? "u"}`;
 
@@ -27,6 +29,8 @@ export type DelegateSettledEnvelope = {
   cwd: string;
   timestamp: number;
 };
+
+type IpcEvent = { topic: string; payload: unknown };
 
 const DELIVERY_MODES = ["steer", "followUp", "note"] as const;
 type DeliveryMode = (typeof DELIVERY_MODES)[number];
@@ -66,7 +70,11 @@ export type UserMessageInput = Omit<
 };
 
 type Receiver = { close: () => Promise<void> };
-type ReceiverOptions = { onUserMessage?: (request: UserMessageRequest) => UserMessageResponse };
+type ReceiverOptions = {
+  onUserMessage?: (request: UserMessageRequest) => UserMessageResponse;
+  onEvent?: (event: IpcEvent) => void;
+};
+type AckOptions = { ackTimeoutMs?: number; retryDelaysMs?: readonly number[] };
 type SenderOptions = {
   runtimeDir?: string;
   timeoutMs?: number;
@@ -83,10 +91,10 @@ export const socketPathForSession = (
   sessionId: string,
   runtimeDir = DEFAULT_RUNTIME_DIR,
 ): string => {
-  if (!isId(sessionId)) throw new Error("Invalid Pi session ID for delegate notification socket");
+  if (!isId(sessionId)) throw new Error("Invalid Pi session ID for IPC socket");
   const socketPath = join(runtimeDir, `${sessionId}.sock`);
   if (Buffer.byteLength(socketPath) > SOCKET_PATH_LIMIT) {
-    throw new Error(`Delegate notification socket path exceeds ${SOCKET_PATH_LIMIT} bytes`);
+    throw new Error(`Pi IPC socket path exceeds ${SOCKET_PATH_LIMIT} bytes`);
   }
   return socketPath;
 };
@@ -105,6 +113,28 @@ export const parseEnvelope = (input: string): DelegateSettledEnvelope | undefine
       return undefined;
     if (!Number.isSafeInteger(value.timestamp) || (value.timestamp as number) < 0) return undefined;
     return value as DelegateSettledEnvelope;
+  } catch {
+    return undefined;
+  }
+};
+
+const parseEvent = (input: string): IpcEvent | undefined => {
+  if (Buffer.byteLength(input) > MAX_MESSAGE_BYTES) return undefined;
+  try {
+    const value: unknown = JSON.parse(input);
+    if (!isRecord(value) || Object.keys(value).length !== 4 || !Object.hasOwn(value, "payload")) {
+      return undefined;
+    }
+    const { version, type, topic, payload } = value;
+    if (
+      version !== 1 ||
+      type !== "event" ||
+      typeof topic !== "string" ||
+      !TOPIC_PATTERN.test(topic)
+    ) {
+      return undefined;
+    }
+    return { topic, payload };
   } catch {
     return undefined;
   }
@@ -198,40 +228,49 @@ export const startReceiver = async (
   options: ReceiverOptions | number = {},
   timeoutMs = INBOUND_TIMEOUT_MS,
 ): Promise<Receiver> => {
-  const receiverOptions = typeof options === "number" ? {} : options;
+  const { onEvent, onUserMessage } = typeof options === "number" ? {} : options;
   const resolvedTimeoutMs = typeof options === "number" ? options : timeoutMs;
   await removeStaleSocket(socketPath);
   const sockets = new Set<Socket>();
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     sockets.add(socket);
-    socket.setEncoding("utf8");
     socket.setTimeout(resolvedTimeoutMs, () => socket.destroy());
-    let input = "";
-    socket.on("data", (chunk: string) => {
-      input += chunk;
-      if (Buffer.byteLength(input) > MAX_MESSAGE_BYTES) socket.destroy();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    socket.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_MESSAGE_BYTES) {
+        socket.destroy();
+        return;
+      }
+      chunks.push(chunk);
     });
     socket.on("end", () => {
-      const envelope = parseEnvelope(input);
-      if (envelope) {
-        try {
+      if (socket.destroyed) return;
+      const bytes = Buffer.concat(chunks);
+      const input = bytes.toString("utf8");
+      try {
+        const envelope = parseEnvelope(input);
+        if (envelope) {
           onEnvelope(envelope);
           socket.end(ACK);
-        } catch {
-          socket.destroy();
+          return;
         }
-        return;
-      }
-      const request = parseUserMessageRequest(input);
-      if (!request || !receiverOptions.onUserMessage) {
-        socket.destroy();
-        return;
-      }
-      try {
-        socket.end(responsePayload(receiverOptions.onUserMessage(request)));
+        const event = onEvent && isUtf8(bytes) ? parseEvent(input) : undefined;
+        if (event && onEvent) {
+          onEvent(event);
+          socket.end(ACK);
+          return;
+        }
+        const request = parseUserMessageRequest(input);
+        if (request && onUserMessage) {
+          socket.end(responsePayload(onUserMessage(request)));
+          return;
+        }
       } catch {
-        socket.destroy();
+        // An unsuccessful handler must not acknowledge the request.
       }
+      socket.destroy();
     });
     socket.on("close", () => sockets.delete(socket));
     socket.on("error", () => undefined);
@@ -272,10 +311,9 @@ const removeStaleSocket = async (socketPath: string): Promise<void> => {
     throw error;
   });
   if (!stats) return;
-  if (!stats.isSocket())
-    throw new Error(`Delegate notification path is not a socket: ${socketPath}`);
+  if (!stats.isSocket()) throw new Error(`Pi IPC path is not a socket: ${socketPath}`);
   if ((await probeSocket(socketPath)) === "active") {
-    throw new Error(`Delegate notification socket is already active: ${socketPath}`);
+    throw new Error(`Pi IPC socket is already active: ${socketPath}`);
   }
   await unlink(socketPath);
 };
@@ -322,19 +360,37 @@ const sendAttempt = (
     socket.on("error", () => finish(undefined));
   });
 
-export const sendEnvelope = async (
+const sendWithAck = async (
   socketPath: string,
-  envelope: DelegateSettledEnvelope,
-  options: { ackTimeoutMs?: number; retryDelaysMs?: readonly number[] } = {},
+  payload: string,
+  options: AckOptions,
 ): Promise<boolean> => {
-  const payload = JSON.stringify(envelope);
-  if (!parseEnvelope(payload)) return false;
   for (const delay of options.retryDelaysMs ?? RETRY_DELAYS_MS) {
     if (delay > 0) await wait(delay);
     if ((await sendAttempt(socketPath, payload, options.ackTimeoutMs ?? ACK_TIMEOUT_MS)) === ACK)
       return true;
   }
   return false;
+};
+
+export const sendEnvelope = async (
+  socketPath: string,
+  envelope: DelegateSettledEnvelope,
+  options: AckOptions = {},
+): Promise<boolean> => {
+  const payload = JSON.stringify(envelope);
+  if (!parseEnvelope(payload)) return false;
+  return sendWithAck(socketPath, payload, options);
+};
+
+export const sendEvent = async (
+  socketPath: string,
+  { topic, payload }: IpcEvent,
+  options: AckOptions = {},
+): Promise<boolean> => {
+  const frame = JSON.stringify({ version: 1, type: "event", topic, payload });
+  if (!parseEvent(frame)) return false;
+  return sendWithAck(socketPath, frame, options);
 };
 
 export const sendUserMessage = async (
@@ -363,9 +419,9 @@ export const ensureRuntimeDir = async (runtimeDir: string): Promise<void> => {
   const stats = await lstat(runtimeDir);
   const expectedUid = process.getuid?.();
   if (!stats.isDirectory() || (expectedUid !== undefined && stats.uid !== expectedUid)) {
-    throw new Error(`Delegate notification runtime directory is not private: ${runtimeDir}`);
+    throw new Error(`Pi IPC runtime directory is not private: ${runtimeDir}`);
   }
   if ((stats.mode & 0o777) !== 0o700) {
-    throw new Error(`Delegate notification runtime directory must have mode 0700: ${runtimeDir}`);
+    throw new Error(`Pi IPC runtime directory must have mode 0700: ${runtimeDir}`);
   }
 };

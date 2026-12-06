@@ -6,17 +6,19 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type {
-  ExecResult,
-  ExtensionAPI,
-  ExtensionContext,
-  MessageRenderer,
+import {
+  createEventBus,
+  type ExecResult,
+  type ExtensionAPI,
+  type ExtensionContext,
+  type MessageRenderer,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, test as testCases, vi } from "vitest";
 
 import {
   CHILD_ENV,
   eventKey,
+  IPC_EVENT,
   ipc,
   MESSAGE_TYPE,
   NOTE_RECEIVED_EVENT,
@@ -36,6 +38,7 @@ import {
   type UserMessageRequest,
 } from "../src/extension";
 import { DEFAULT_IPC_CONFIG, IpcConfigSchema } from "../src/config";
+import { sendEvent } from "../src/protocol";
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 type SentMessage = { message: unknown; options: unknown };
@@ -195,7 +198,7 @@ const renderFriendlyNotification = (taskSlug: string): string[] => {
   return component?.render(200).map((line) => line.trimEnd()) ?? [];
 };
 
-const rawExchange = (socketPath: string, chunks: string[]): Promise<string> =>
+const rawExchange = (socketPath: string, chunks: (Buffer | string)[]): Promise<string> =>
   new Promise((resolve, reject) => {
     const socket = createConnection(socketPath);
     const response: Buffer[] = [];
@@ -639,6 +642,85 @@ describe("inbound user messages", () => {
       ),
     ).resolves.toBeUndefined();
     expect(harness.fake.userMessages).toEqual([]);
+  });
+});
+
+describe("generic IPC events", () => {
+  const topic = "build.status";
+  const frame = { version: 1, type: "event", topic, payload: { count: 3 } };
+
+  it("round trips JSON only on the IPC event channel, without model or session writes", async () => {
+    const { socketPath, fake, shutdown } = await startParentHarness();
+    const payloads = [{ paths: ["README.md", "résumé.md"], success: true }, false, null];
+    try {
+      for (const payload of payloads) {
+        expect(await sendEvent(socketPath, { topic, payload })).toBe(true);
+      }
+      expect(fake.events).toEqual(
+        payloads.map((payload) => ({
+          channel: IPC_EVENT,
+          data: { topic, payload },
+        })),
+      );
+      expect(fake.messages).toEqual([]);
+      expect(fake.userMessages).toEqual([]);
+      expect(fake.receipts).toEqual([]);
+      expect(fake.exec).not.toHaveBeenCalled();
+    } finally {
+      await shutdown();
+    }
+  });
+
+  it("acknowledges without a local listener", async () => {
+    const { socketPath, shutdown } = await startParentHarness({
+      configureFake: ({ api }) => {
+        api.events = createEventBus();
+      },
+    });
+    try {
+      await expect(sendEvent(socketPath, { topic, payload: 42 })).resolves.toBe(true);
+    } finally {
+      await shutdown();
+    }
+  });
+
+  it("disconnects malformed or oversized event frames without dispatch or ACK", async () => {
+    const { socketPath, fake, shutdown } = await startParentHarness();
+    const invalidUtf8 = Buffer.from(JSON.stringify({ ...frame, payload: "?" }));
+    invalidUtf8[invalidUtf8.indexOf("?")] = 0xff;
+    const invalid = [
+      "not JSON",
+      invalidUtf8,
+      JSON.stringify({ ...frame, version: 2 }),
+      JSON.stringify({ ...frame, payload: undefined, extra: null }),
+      JSON.stringify({ ...frame, extra: true }),
+      JSON.stringify({ ...frame, topic: "invalid topic" }),
+      JSON.stringify({ ...frame, topic: "x".repeat(129) }),
+      JSON.stringify({ ...frame, payload: "é".repeat(2048) }),
+    ];
+    try {
+      for (const input of invalid) expect(await rawExchange(socketPath, [input])).toBe("");
+      expect(fake.events).toEqual([]);
+    } finally {
+      await shutdown();
+    }
+  });
+
+  testCases.each([
+    { args: ["--event"], input: "{}", error: "Usage: pi-ipc-send" },
+    { args: ["--event", topic, "{}"], input: "{}", error: "Usage: pi-ipc-send" },
+    { args: ["--event", topic], input: "{} []", error: "Invalid JSON" },
+    { args: ["--event", topic], input: Buffer.from([0x22, 0xff, 0x22]), error: "Invalid UTF-8" },
+    { args: ["--event", topic], input: "x".repeat(4097), error: "4096 bytes" },
+  ])("rejects invalid event CLI input: $args / $error", ({ args, input, error }) => {
+    const cli = new URL("../src/cli.ts", import.meta.url);
+    const result = spawnSync(
+      process.execPath,
+      ["--import", "tsx", cli.pathname, randomUUID(), ...args],
+      { encoding: "utf8", input, timeout: 5000 },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(error);
   });
 });
 

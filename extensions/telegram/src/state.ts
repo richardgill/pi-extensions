@@ -1,7 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  constants,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { createDiagnostics } from "./diagnostics";
 
 const privateDirectory = (path: string): string => {
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -38,10 +48,33 @@ const runtimeDirectory = (env: NodeJS.ProcessEnv): string => {
   return join(runtime, "pi-telegram");
 };
 
+const stateDirectory = (env: NodeJS.ProcessEnv): string =>
+  join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "pi-telegram");
+
+export const createOutboundAudit = (env: NodeJS.ProcessEnv = process.env) => {
+  const directory = stateDirectory(env);
+  const path = join(directory, "outbound.jsonl");
+  const { O_APPEND, O_CREAT, O_WRONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+  return async (entry: object): Promise<void> => {
+    privateDirectory(directory);
+    const file = await open(path, O_APPEND | O_CREAT | O_WRONLY | O_NOFOLLOW | O_NONBLOCK, 0o600);
+    try {
+      const stats = await file.stat();
+      if (!stats.isFile() || stats.uid !== process.getuid?.() || (stats.mode & 0o777) !== 0o600) {
+        throw new Error("Telegram outbound audit requires an owner-only regular file");
+      }
+      await file.writeFile(JSON.stringify(entry) + "\n");
+      await file.datasync();
+    } finally {
+      await file.close();
+    }
+  };
+};
+
 export const openState = (botId: string, env: NodeJS.ProcessEnv = process.env) => {
   const runtimeDir = privateDirectory(runtimeDirectory(env));
-  const stateHome = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  const cursor = join(privateDirectory(join(stateHome, "pi-telegram")), `${botId}.offset`);
+  const stateDir = privateDirectory(stateDirectory(env));
+  const cursor = join(stateDir, `${botId}.offset`);
   const sessionFile = join(runtimeDir, "session-id");
   const saved = readIfPresent(cursor);
   if (saved !== undefined && (!/^\d+$/.test(saved) || !Number.isSafeInteger(Number(saved)))) {
@@ -50,6 +83,7 @@ export const openState = (botId: string, env: NodeJS.ProcessEnv = process.env) =
   return {
     offset: saved === undefined ? undefined : Number(saved),
     saveOffset: (offset: number) => writeAtomically(cursor, String(offset)),
+    diagnostics: (sessionId: string) => createDiagnostics(stateDir, sessionId),
     publishSessionId: (id: string) => {
       writeAtomically(sessionFile, id);
       return () => {

@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "@sinclair/typebox";
 import { z } from "zod";
 import type { TelegramApi } from "./api";
+import type { LogDiagnostic } from "./diagnostics";
 import { poll } from "./poll";
 import { buildPrompt, type TelegramMessage } from "./prompt";
 import { openState } from "./state";
@@ -12,11 +13,23 @@ type Options = { api: TelegramApi; allowedUserId: number; botId: string; env?: N
 const NEW_COMMAND = "telegram-new-session";
 // pi-ipc emits this once per accepted note, on arrival, even while Pi is busy.
 const NOTE_RECEIVED_EVENT = "pi-ipc:note";
+const IPC_EVENT = "pi-ipc:event";
+const DELEGATE_SETTLED = "pi-ipc.delegate-settled";
 const noteSchema = z.object({ message: z.string(), displayText: z.string().optional() });
+const lifecycleEventSchema = z.object({
+  topic: z.literal("delegate.lifecycle"),
+  payload: z.unknown(),
+});
+const childSessionIdSchema = z.object({
+  childSessionId: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
+});
+const delegateSchema = childSessionIdSchema.extend({
+  phase: z.enum(["started", "finished"]),
+});
 
 export const telegram = (pi: ExtensionAPI, { api, allowedUserId, botId, env }: Options): void => {
-  let controller: AbortController | undefined;
-  const turn = createTurn(pi, api, allowedUserId, () => controller?.signal);
+  let session: { signal: AbortSignal; log: LogDiagnostic } | undefined;
+  const turn = createTurn(pi, api, allowedUserId, () => session);
   let closeSession: (() => void) | undefined;
   let finishNew: ((reply: string) => void) | undefined;
 
@@ -80,7 +93,8 @@ export const telegram = (pi: ExtensionAPI, { api, allowedUserId, botId, env }: O
       await reply("No model is selected in Pi.");
       return;
     }
-    turn.submit(prompt, ctx, signal);
+    const options = { deliverAs: "steer" as const, expandPromptTemplates: true };
+    pi.sendUserMessage(prompt, options);
   };
 
   pi.registerTool({
@@ -100,10 +114,13 @@ export const telegram = (pi: ExtensionAPI, { api, allowedUserId, botId, env }: O
 
   pi.on("session_start", async (_event, ctx) => {
     const state = openState(botId, env);
-    const session = new AbortController();
-    controller = session;
-    const { signal } = session;
-    const withdrawSessionId = state.publishSessionId(ctx.sessionManager.getSessionId());
+    const controller = new AbortController();
+    const { signal } = controller;
+    const sessionId = ctx.sessionManager.getSessionId();
+    const log = state.diagnostics(sessionId);
+    session = { signal, log };
+    const withdrawSessionId = state.publishSessionId(sessionId);
+    log({ event: "session_start" });
     // Notes are display text shared with the Pi transcript, so send them literally.
     const stopNotes = pi.events.on(NOTE_RECEIVED_EVENT, (data) => {
       const note = noteSchema.safeParse(data);
@@ -117,7 +134,28 @@ export const telegram = (pi: ExtensionAPI, { api, allowedUserId, botId, env }: O
         ctx.ui.notify(`Could not forward the note to Telegram: ${reason}`, "error");
       });
     });
+    const stopDelegates = pi.events.on(IPC_EVENT, (data) => {
+      const incoming = lifecycleEventSchema.safeParse(data);
+      if (!incoming.success) return;
+      const event = delegateSchema.safeParse(incoming.data.payload);
+      if (!event.success) {
+        log({ event: "invalid_delegate_event" });
+        return;
+      }
+      if (signal.aborted) {
+        log({
+          event: "delegate_lifecycle",
+          ...event.data,
+          decision: "ignored",
+          reason: "session_aborted",
+        });
+        return;
+      }
+      turn.delegate(event.data, log);
+    });
     closeSession = () => {
+      controller.abort();
+      stopDelegates();
       stopNotes();
       withdrawSessionId();
     };
@@ -138,9 +176,16 @@ export const telegram = (pi: ExtensionAPI, { api, allowedUserId, botId, env }: O
     });
   });
 
+  pi.on("message_start", ({ message }) => {
+    if (!session || session.signal.aborted) return;
+    if (message.role !== "custom" || message.customType !== DELEGATE_SETTLED) return;
+    const result = childSessionIdSchema.safeParse(message.details);
+    if (result.success) turn.delegate({ phase: "finished", ...result.data }, session.log);
+  });
+
   pi.on("session_shutdown", async () => {
     // A Telegram /new awaits its command inside the poll; awaiting the poll here would deadlock.
-    controller?.abort();
+    session = undefined;
     const close = closeSession;
     closeSession = undefined;
     close?.();
