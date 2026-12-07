@@ -20,6 +20,7 @@ The bridge recreates or restarts the `@session` if a call fails because it is mi
 
 ```jsonc
 {
+  "teamId": "T02EM6F031P",
   "channelId": "C0CP34GHKUN",
   "userId": "U0CH632ED9D", // only this user's messages are prompts
   "mcpcSession": "@rg-slack",

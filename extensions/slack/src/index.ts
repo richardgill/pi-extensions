@@ -1,10 +1,12 @@
 import { loadConfigOrDefault } from "@richardgill/pi-config";
 import { z } from "zod";
 import { createApi } from "./api";
+import { clientNotify } from "./client-notify";
 import { slack } from "./extension";
 
 const schema = z
   .object({
+    teamId: z.string().regex(/^[TE][A-Z0-9]+$/, "must be a Slack team ID"),
     channelId: z.string().regex(/^[CG][A-Z0-9]+$/, "must be a Slack channel ID"),
     userId: z.string().regex(/^[UW][A-Z0-9]+$/, "must be a Slack user ID"),
     mcpcSession: z.string().regex(/^@[\w.-]+$/, "must be an mcpc @session name"),
@@ -23,5 +25,11 @@ export default (pi: Parameters<typeof slack>[0]): void => {
     profile: config.mcpcProfile,
     webhookUrl,
   });
-  slack(pi, { api, ...config });
+  // Clicking the desktop notification opens the channel in the Slack app
+  const slackChannelUrl = `slack://channel?team=${config.teamId}&id=${config.channelId}`;
+  const post: typeof api.post = async (text, signal) => {
+    await api.post(text, signal);
+    clientNotify("Pi Slack", text, slackChannelUrl);
+  };
+  slack(pi, { api: { ...api, post }, ...config });
 };
