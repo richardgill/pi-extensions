@@ -44,7 +44,7 @@ printf 'Build 414 passed; no action needed.' | pi-ipc-send <sessionId> --note --
 | `--note` | `note` | Adds context to the transcript; never starts or steers a turn |
 | `--display <label>` | with `--note` | Label shown in Pi and forwarded by the Slack and Telegram bridges |
 
-`--note` appends an `External note:` message to the transcript and future model context without starting or steering a run. Notes are shown immediately when idle, or in arrival order when the full run settles. Notes are literal text; commands, skills, and prompt templates are not expanded. `--display` replaces only what Pi's transcript renders, not the model content. Both are stored on the same note. Labels must be nonblank, at most 768 UTF-8 bytes, and have no control characters except tabs or newlines.
+`--note` appends an `External note:` message to the transcript and future model context without starting or steering a run. Notes are shown immediately when idle, or in arrival order when the full run settles. Notes are literal text; commands, skills, and prompt templates are not expanded. `--display` replaces only what Pi's transcript renders, not the model content. Both are stored on the same note. Labels must be nonblank, at most 4096 UTF-8 bytes, and have no control characters except tabs or newlines.
 
 Other extensions in the same Pi can react to notes as they arrive, even while Pi is busy: each accepted note is emitted once on `pi.events` as `pi-ipc:note` with `{ message, displayText? }`. For example, the [Slack bridge](../slack/README.md#post-from-a-local-job) forwards them as push notifications.
 
@@ -73,7 +73,7 @@ jq -nc --arg commit "$commit" '{commit: $commit, status: "passed"}' |
   pi-ipc-send "$session_id" --event build.status
 ```
 
-The same socket accepts `{ "version": 1, "type": "event", "topic": "build.status", "payload": ... }`. Topics are 1-128 ASCII characters: an alphanumeric first character followed by letters, digits, or `._:-`. Stdin and the wire frame (including the envelope) are each capped at 4096 UTF-8 bytes. Malformed or oversized input is not acknowledged; the CLI exits nonzero for invalid input or if it cannot obtain an ACK.
+The same socket accepts `{ "version": 1, "type": "event", "topic": "build.status", "payload": ... }`. Topics are 1-128 ASCII characters: an alphanumeric first character followed by letters, digits, or `._:-`. Stdin and the wire frame (including the envelope) are each capped at 16384 UTF-8 bytes. Malformed or oversized input is not acknowledged; the CLI exits nonzero for invalid input or if it cannot obtain an ACK.
 
 A valid event is dispatched on `pi.events` as `pi-ipc:event` with `{ topic, payload }`. Subscribers choose which topics to handle. An ACK means the transport accepted the event for local dispatch, even if no extension subscribes. It does not confirm what a subscriber did. Events are not deduplicated, saved, or sent to the model.
 

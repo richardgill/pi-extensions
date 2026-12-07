@@ -227,7 +227,7 @@ describe("parseEnvelope", () => {
     ["an invalid task slug", JSON.stringify(envelope({ taskSlug: "bad slug" }))],
     ["an invalid timestamp", JSON.stringify(envelope({ timestamp: -1 }))],
     ["an oversized cwd", JSON.stringify(envelope({ cwd: "x".repeat(2049) }))],
-    ["an oversized frame", "x".repeat(4097)],
+    ["an oversized frame", "x".repeat(16385)],
   ])("rejects %s", (_name, input) => {
     expect(parseEnvelope(input)).toBeUndefined();
   });
@@ -257,7 +257,7 @@ describe("parseUserMessageRequest", () => {
       { ...labeledNote, deliverAs: "followUp" },
       { ...labeledNote, displayText: null },
       { ...labeledNote, displayText: " " },
-      { ...labeledNote, displayText: "x".repeat(769) },
+      { ...labeledNote, displayText: "x".repeat(4097) },
       { ...labeledNote, displayText: "text\x1b[31m" },
     ]) {
       expect(parseUserMessageRequest(JSON.stringify(invalid))).toBeUndefined();
@@ -275,7 +275,7 @@ describe("parseUserMessageRequest", () => {
       parseUserMessageRequest(JSON.stringify(request({ requestId: "bad id" }))),
     ).toBeUndefined();
     expect(
-      parseUserMessageRequest(JSON.stringify(request({ message: "x".repeat(3073) }))),
+      parseUserMessageRequest(JSON.stringify(request({ message: "x".repeat(8193) }))),
     ).toBeUndefined();
     expect(
       parseUserMessageRequest(JSON.stringify({ ...request(), unexpected: true })),
@@ -601,7 +601,7 @@ describe("inbound user messages", () => {
     await harness.sendUserMessage(request);
     expect(harness.fake.userMessages).toHaveLength(1);
     expect(await rawExchange(harness.socketPath, ["{}"]).then((response) => response)).toBe("");
-    expect(await rawExchange(harness.socketPath, ["x".repeat(4097)])).toBe("");
+    expect(await rawExchange(harness.socketPath, ["x".repeat(16385)])).toBe("");
     await harness.shutdown();
   });
 
@@ -696,7 +696,7 @@ describe("generic IPC events", () => {
       JSON.stringify({ ...frame, extra: true }),
       JSON.stringify({ ...frame, topic: "invalid topic" }),
       JSON.stringify({ ...frame, topic: "x".repeat(129) }),
-      JSON.stringify({ ...frame, payload: "é".repeat(2048) }),
+      JSON.stringify({ ...frame, payload: "é".repeat(8192) }),
     ];
     try {
       for (const input of invalid) expect(await rawExchange(socketPath, [input])).toBe("");
@@ -711,7 +711,7 @@ describe("generic IPC events", () => {
     { args: ["--event", topic, "{}"], input: "{}", error: "Usage: pi-ipc-send" },
     { args: ["--event", topic], input: "{} []", error: "Invalid JSON" },
     { args: ["--event", topic], input: Buffer.from([0x22, 0xff, 0x22]), error: "Invalid UTF-8" },
-    { args: ["--event", topic], input: "x".repeat(4097), error: "4096 bytes" },
+    { args: ["--event", topic], input: "x".repeat(16385), error: "16384 bytes" },
   ])("rejects invalid event CLI input: $args / $error", ({ args, input, error }) => {
     const cli = new URL("../src/cli.ts", import.meta.url);
     const result = spawnSync(
