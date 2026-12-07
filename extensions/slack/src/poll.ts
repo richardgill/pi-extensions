@@ -15,9 +15,13 @@ type PollOptions = {
   signal: AbortSignal;
   dispatch: (message: SlackMessage) => Promise<void>;
   setError: (error?: string) => void;
+  // Posts to Slack once when reading keeps failing and once when it recovers.
+  alert: (text: string) => Promise<void>;
 };
 
 const MAX_BACKOFF_MS = 60_000;
+// Rides out short blips: with backoff, about 30s at the default 5s poll.
+const ALERT_AFTER_FAILURES = 3;
 
 export const poll = async ({
   api,
@@ -27,6 +31,7 @@ export const poll = async ({
   signal,
   dispatch,
   setError,
+  alert,
 }: PollOptions): Promise<void> => {
   let cursor = state.cursor;
   let failures = 0;
@@ -44,6 +49,7 @@ export const poll = async ({
       );
       signal.throwIfAborted();
       setError();
+      if (failures >= ALERT_AFTER_FAILURES) await alert("Slack bridge can read Slack again.");
       failures = 0;
       for (const message of messages) {
         signal.throwIfAborted();
@@ -55,8 +61,11 @@ export const poll = async ({
       await delay(intervalMs, undefined, { signal });
     } catch (error) {
       if (signal.aborted) return;
-      setError(error instanceof Error ? error.message : "Slack polling failed");
+      const reason = error instanceof Error ? error.message : "Slack polling failed";
+      setError(reason);
       failures += 1;
+      if (failures === ALERT_AFTER_FAILURES)
+        await alert(`Slack bridge cannot read Slack: ${reason}`);
       const backoff = Math.min(intervalMs * 2 ** failures, MAX_BACKOFF_MS);
       await delay(backoff, undefined, { signal }).catch(() => undefined);
     }

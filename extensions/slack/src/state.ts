@@ -12,7 +12,7 @@ const privateDirectory = (path: string): string => {
   return path;
 };
 
-const writeAtomically = (path: string, value: string): void => {
+export const writeAtomically = (path: string, value: string): void => {
   const temp = `${path}.${randomUUID()}`;
   try {
     writeFileSync(temp, value + "\n", { mode: 0o600, flag: "wx" });
@@ -22,7 +22,7 @@ const writeAtomically = (path: string, value: string): void => {
   }
 };
 
-const readIfPresent = (path: string): string | undefined => {
+export const readIfPresent = (path: string): string | undefined => {
   try {
     return readFileSync(path, "utf8").trim();
   } catch (error) {
@@ -38,10 +38,14 @@ const runtimeDirectory = (env: NodeJS.ProcessEnv): string => {
   return join(runtime, "pi-slack");
 };
 
+export const stateDirectory = (env: NodeJS.ProcessEnv): string => {
+  const stateHome = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  return privateDirectory(join(stateHome, "pi-slack"));
+};
+
 export const openState = (channelId: string, env: NodeJS.ProcessEnv = process.env) => {
   const runtimeDir = privateDirectory(runtimeDirectory(env));
-  const stateHome = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  const cursorFile = join(privateDirectory(join(stateHome, "pi-slack")), `${channelId}.cursor`);
+  const cursorFile = join(stateDirectory(env), `${channelId}.cursor`);
   const sessionFile = join(runtimeDir, "session-id");
   const saved = readIfPresent(cursorFile);
   if (saved !== undefined && !/^\d+\.\d+$/.test(saved)) {

@@ -1,24 +1,22 @@
-// All Slack I/O: read the channel through Slack's MCP server (an mcpc session), and post
+// All Slack I/O: read the channel through Slack's MCP server, and post
 // through a Workflow Builder webhook, whose bot messages notify the user.
 
-import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { z } from "zod";
+import { createAuthProvider, SLACK_MCP_URL } from "./auth";
 import { compareTs, parseMessages, type SlackMessage } from "./messages";
 
-type McpcResult = { code: number; stdout: string };
-export type Mcpc = (args: string[], input?: string, signal?: AbortSignal) => Promise<McpcResult>;
+export type McpClient = Pick<Client, "callTool" | "close">;
 
 type ApiOptions = {
   channelId: string;
-  session: string;
-  profile: string;
   webhookUrl: string;
-  mcpc?: Mcpc;
+  connect?: () => Promise<McpClient>;
   request?: typeof fetch;
 };
 
-const SLACK_MCP_URL = "https://mcp.slack.com/mcp";
 // The webhook accepted 12000 chars in testing but silently dropped 15000 (with HTTP 200).
 const MAX_MESSAGE_LENGTH = 10_000;
 
@@ -26,23 +24,14 @@ const toolResultSchema = z.object({
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
   isError: z.boolean().optional(),
 });
-const sessionsSchema = z.object({
-  sessions: z.array(z.object({ name: z.string(), status: z.string().optional() })),
-});
 const readSchema = z.object({ messages: z.string(), pagination_info: z.string().optional() });
 
-const runMcpc: Mcpc = (args, input, signal) =>
-  new Promise((resolve, reject) => {
-    const child = spawn("mcpc", ["--timeout", "30", ...args], {
-      signal,
-      stdio: ["pipe", "pipe", "ignore"],
-    });
-    let stdout = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code: code ?? 1, stdout }));
-    child.stdin.end(input ?? "");
-  });
+const connectSlackMcp = async (): Promise<McpClient> => {
+  const client = new Client({ name: "pi-slack", version: "0.0.1" });
+  const authProvider = createAuthProvider();
+  await client.connect(new StreamableHTTPClientTransport(new URL(SLACK_MCP_URL), { authProvider }));
+  return client;
+};
 
 const parseJson = (text: string): unknown => {
   try {
@@ -66,45 +55,47 @@ const splitText = (text: string): string[] => {
 
 export const createApi = ({
   channelId,
-  session,
-  profile,
   webhookUrl,
-  mcpc = runMcpc,
+  connect = connectSlackMcp,
   request = fetch,
 }: ApiOptions) => {
-  const ensureSession = async (signal?: AbortSignal): Promise<void> => {
-    const listed = sessionsSchema.safeParse(parseJson((await mcpc(["--json"], "", signal)).stdout));
-    if (!listed.success) throw new Error("Could not list mcpc sessions");
-    const status = listed.data.sessions.find(({ name }) => name === session)?.status;
-    if (status === "unauthorized") {
-      throw new Error(
-        `Slack MCP login expired: run mcpc login ${SLACK_MCP_URL} --profile ${profile}`,
-      );
-    }
-    const command =
-      status === undefined
-        ? ["connect", SLACK_MCP_URL, session, "--profile", profile]
-        : ["restart", session];
-    const { code } = await mcpc(command, "", signal);
-    if (code !== 0) throw new Error(`Could not ${command[0]} mcpc session ${session}`);
+  let client: Promise<McpClient> | undefined;
+  const session = (): Promise<McpClient> => {
+    if (!client) client = connect();
+    return client;
+  };
+  // Drops the connection so the next call reconnects and re-authorizes if needed.
+  const reset = (): void => {
+    const stale = client;
+    client = undefined;
+    void stale?.then((connected) => connected.close()).catch(() => undefined);
   };
 
-  // Arguments go through stdin as JSON: mcpc's key:=value parses Slack timestamps as numbers.
-  const callTool = async (name: string, args: object, signal?: AbortSignal): Promise<unknown> => {
-    for (const recover of [true, false]) {
-      const input = JSON.stringify(args);
-      const { code, stdout } = await mcpc(["--json", session, "tools-call", name], input, signal);
-      signal?.throwIfAborted();
-      const result = toolResultSchema.safeParse(parseJson(stdout));
-      const text = result.data?.content.find((block) => block.type === "text")?.text ?? "";
-      if (code === 0 && result.success && !result.data.isError) return parseJson(text);
-      if (result.data?.isError) throw new Error(`Slack ${name} failed: ${text.slice(0, 200)}`);
-      if (!recover) throw new Error(`Slack ${name} failed (mcpc exit ${code})`);
-      await ensureSession(signal);
-    }
+  const callTool = async (
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
+    const call = async () =>
+      (await session()).callTool({ name, arguments: args }, undefined, { signal });
+    // A dropped or expired MCP session gets one retry on a fresh connection.
+    const raw = await call()
+      .catch(() => {
+        reset();
+        signal?.throwIfAborted();
+        return call();
+      })
+      .catch((error: unknown) => {
+        reset();
+        throw error;
+      });
+    const result = toolResultSchema.parse(raw);
+    const text = result.content.find((block) => block.type === "text")?.text ?? "";
+    if (result.isError) throw new Error(`Slack ${name} failed: ${text.slice(0, 200)}`);
+    return parseJson(text);
   };
 
-  const readPage = async (args: object, signal?: AbortSignal) => {
+  const readPage = async (args: Record<string, unknown>, signal?: AbortSignal) => {
     const page = readSchema.parse(
       await callTool("slack_read_channel", { channel_id: channelId, ...args }, signal),
     );

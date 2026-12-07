@@ -4,27 +4,24 @@ Private extension that bridges one Slack channel to a running Pi session. Modell
 
 It uses two Slack paths:
 
-- **Slack's MCP server** (through an [`mcpc`](https://github.com/apify/mcpc) session), only to read the channel.
+- **Slack's MCP server** (through the [MCP TypeScript SDK](https://github.com/modelcontextprotocol/typescript-sdk)), only to read the channel.
 - **A Workflow Builder webhook** for all output: replies, command confirmations, errors and local job notes. Webhook messages come from the workflow's bot, so each one notifies you. The workflow renders `text` verbatim (no Markdown), but auto-links raw URLs.
 
 ## Configure and launch
 
-Use native Pi 1.7.0 (tested), Node 24+ and `mcpc` 0.7+. From the repository root, run `pnpm install --frozen-lockfile`. Log `mcpc` in to Slack under a dedicated profile (separate from Pi's own MCP login):
+Use native Pi 1.7.0 (tested) and Node 24+. From the repository root, run `pnpm install --frozen-lockfile`, then log in to Slack once (separate from Pi's own MCP login):
 
 ```sh
-mcpc login https://mcp.slack.com/mcp --profile rg-devbox
-mcpc connect https://mcp.slack.com/mcp @rg-slack --profile rg-devbox
+pnpm --filter pi-slack pi-slack-login
 ```
 
-The bridge recreates or restarts the `@session` if a call fails because it is missing or expired. Add `slack.jsonc` to `$PI_EXTENSION_CONFIG_DIR` if set, otherwise to Pi's agent directory (normally `~/.pi/agent`):
+It listens on `localhost:3118`, the callback registered for the public Slack MCP client. Open `http://localhost:3118/` in a browser whose `localhost` reaches this machine (for example with `rex open`), and approve. If the browser cannot load the final `localhost:3118/callback?...` page, paste that URL into the terminal instead. The tokens go to `${XDG_STATE_HOME:-$HOME/.local/state}/pi-slack/oauth.json` (owner-only), so the login survives reboots; the bridge refreshes the 12-hour access token itself and reconnects dropped MCP sessions. Add `slack.jsonc` to `$PI_EXTENSION_CONFIG_DIR` if set, otherwise to Pi's agent directory (normally `~/.pi/agent`):
 
 ```jsonc
 {
   "teamId": "T02EM6F031P",
   "channelId": "C0CP34GHKUN",
   "userId": "U0CH632ED9D", // only this user's messages are prompts
-  "mcpcSession": "@rg-slack",
-  "mcpcProfile": "rg-devbox",
   "pollSeconds": 5, // default 5
 }
 ```
@@ -46,6 +43,7 @@ Don't add the bridge to global autoload. The polling cursor (the last seen messa
 - Only top-level channel messages are read: replies you write inside a thread are ignored. Files and attachments are not supported, and there is no typing indicator.
 - Messages are polled every `pollSeconds` via `slack_read_channel`, whose human-readable output is parsed. Slack MCP renders messages as Slack mrkdwn (for example `**bold**` arrives as `*bold*`), and appends a `*Sent using* Claude` line to messages sent through MCP; the parser strips that and trailing thread/reaction lines.
 - Only messages from `userId` are prompts, so the bridge's own webhook messages (from the workflow bot) are never fed back to Pi.
+- If reading fails three times in a row (about 30 seconds at the default poll), the bridge posts the reason once, such as `Slack login required: run pi-slack-login`, and posts again when reading recovers. The current error is also shown in Pi's status bar.
 
 ## Post from a local job
 
@@ -66,4 +64,4 @@ One accepted note produces one webhook post (pi-ipc deduplicates retried request
 pnpm test --run extensions/slack extensions/ipc
 ```
 
-The tests use a fake `mcpc` and webhook, and need no Slack access or model provider.
+The tests use a fake MCP client and webhook, and need no Slack access or model provider.

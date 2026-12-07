@@ -3,9 +3,17 @@
   "version": "0.0.1",
   "private": true,
   "license": "MIT",
+  "bin": {
+    "pi-slack-login": "./src/login.ts"
+  },
   "type": "module",
+  "scripts": {
+    "pi-slack-login": "node --import tsx src/login.ts"
+  },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@richardgill/pi-config": "workspace:*",
+    "tsx": "4.21.0",
     "zod": "4.3.6"
   }
 }

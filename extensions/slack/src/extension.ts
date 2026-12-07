@@ -117,6 +117,7 @@ export const slack = (pi: ExtensionAPI, options: Options): void => {
         }
       },
       setError: (error) => ctx.ui.setStatus("slack", error),
+      alert: (text) => api.post(text, signal).catch(() => undefined),
     });
   });
 

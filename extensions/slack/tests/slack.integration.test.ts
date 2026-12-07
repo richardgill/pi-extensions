@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createEventBus, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
-import { createApi, type Mcpc } from "../src/api";
+import { createApi, type McpClient } from "../src/api";
 import { slack } from "../src/extension";
 import { compareTs } from "../src/messages";
 
@@ -33,18 +33,17 @@ const render = (messages: Stored[]) =>
     .join("\n\n");
 
 const toolResult = (value: unknown) => ({
-  code: 0,
-  stdout: JSON.stringify({ content: [{ type: "text", text: JSON.stringify(value) }] }),
+  content: [{ type: "text", text: JSON.stringify(value) }],
 });
 
 // Webhook posts land in the channel as the workflow bot, like the real webhook.
 const createFakeSlack = ({ pageSize = 100 } = {}) => {
   const channel: Stored[] = [];
   const posts: string[] = [];
-  const sessions = [{ name: "@test", status: "live" }];
-  const commands: string[][] = [];
+  let connects = 0;
+  let sessionLive = true;
+  let failingReads = 0;
   let clock = 1000;
-  let failNextRead = false;
 
   const post = (from: string, text: string) => {
     const ts = `${clock++}.000100`;
@@ -67,30 +66,20 @@ const createFakeSlack = ({ pageSize = 100 } = {}) => {
     });
   };
 
-  const mcpc: Mcpc = async (args, input) => {
-    const body = input ? JSON.parse(input) : {};
-    if (args.length === 1) return { code: 0, stdout: JSON.stringify({ sessions }) };
-    if (args[0] === "connect" || args[0] === "restart") {
-      commands.push(args);
-      sessions.splice(0, sessions.length, { name: "@test", status: "live" });
-      return { code: 0, stdout: "" };
-    }
-    if (!sessions.length)
-      return { code: 1, stdout: JSON.stringify({ error: "Session not found" }) };
-    if (args[3] === "slack_read_channel") {
-      if (failNextRead) {
-        failNextRead = false;
-        return {
-          code: 2,
-          stdout: JSON.stringify({
-            content: [{ type: "text", text: "ratelimited" }],
-            isError: true,
-          }),
-        };
+  // Each connection is one MCP session; a dropped session fails until the bridge reconnects.
+  const connect = async () => {
+    connects += 1;
+    sessionLive = true;
+    const callTool = async ({ name, arguments: body }: { name: string; arguments: never }) => {
+      if (!sessionLive) throw new Error("Session not found");
+      if (name !== "slack_read_channel") throw new Error(`Unexpected tool ${name}`);
+      if (failingReads > 0) {
+        failingReads -= 1;
+        return { content: [{ type: "text", text: "ratelimited" }], isError: true };
       }
       return readChannel(body);
-    }
-    return { code: 1, stdout: JSON.stringify({ error: `Unexpected tool ${args[3]}` }) };
+    };
+    return { callTool, close: async () => undefined } as unknown as McpClient;
   };
 
   let failNextPost = false;
@@ -105,21 +94,14 @@ const createFakeSlack = ({ pageSize = 100 } = {}) => {
     return new Response("ok");
   };
 
-  const api = createApi({
-    channelId,
-    session: "@test",
-    profile: "test",
-    webhookUrl: "https://hooks.test/secret",
-    mcpc,
-    request,
-  });
+  const api = createApi({ channelId, webhookUrl: "https://hooks.test/secret", connect, request });
   return {
     api,
     post,
     posts,
-    sessions,
-    commands,
-    failRead: () => (failNextRead = true),
+    connects: () => connects,
+    dropSession: () => (sessionLive = false),
+    failReads: (count: number) => (failingReads = count),
     failPost: () => (failNextPost = true),
   };
 };
@@ -300,17 +282,17 @@ it("replaces the session on /new, publishes its ID, and resumes from the saved c
   expect(restarted.sendUserMessage.mock.calls[0][0]).toBe("after restart");
 });
 
-it("recreates a missing mcpc session and surfaces tool errors", async () => {
-  const fake = createFakeSlack();
-  fake.sessions.splice(0);
-  const { pi } = await startBridge(fake);
-  await vi.waitFor(() =>
-    expect(fake.commands).toEqual([
-      ["connect", "https://mcp.slack.com/mcp", "@test", "--profile", "test"],
-    ]),
-  );
+it("reconnects a dropped MCP session, surfaces tool errors, and alerts while reading keeps failing", async () => {
+  const { fake, pi, env } = await startBridge();
+  await waitForCursor(env);
+  expect(fake.connects()).toBe(1);
 
-  fake.failRead();
+  fake.dropSession();
+  fake.post(userId, "after reconnect");
+  await vi.waitFor(() => expect(pi.sendUserMessage).toHaveBeenCalledOnce());
+  expect(fake.connects()).toBe(2);
+
+  fake.failReads(1);
   await vi.waitFor(() =>
     expect(pi.ctx.ui.setStatus).toHaveBeenCalledWith(
       "slack",
@@ -318,6 +300,15 @@ it("recreates a missing mcpc session and surfaces tool errors", async () => {
     ),
   );
   await vi.waitFor(() => expect(pi.ctx.ui.setStatus).toHaveBeenLastCalledWith("slack", undefined));
+  expect(fake.posts).toEqual([]);
+
+  fake.failReads(3);
+  await vi.waitFor(() =>
+    expect(fake.posts).toEqual([
+      "Slack bridge cannot read Slack: Slack slack_read_channel failed: ratelimited",
+      "Slack bridge can read Slack again.",
+    ]),
+  );
 });
 
 it("forwards each pi-ipc note to the webhook on arrival, even while busy, until shutdown", async () => {
