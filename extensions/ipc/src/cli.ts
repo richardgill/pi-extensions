@@ -95,11 +95,11 @@ const main = async (): Promise<void> => {
   const message = await readMessage(input.message);
   if (!message) throw new Error(usage());
   const { sessionId, ...request } = input;
-  const response = await sendUserMessage(sessionId, {
-    ...request,
-    requestId: randomUUID(),
-    message,
-  });
+  const response = await sendUserMessage(
+    sessionId,
+    { ...request, requestId: randomUUID(), message },
+    { throwOnSizeLimit: true },
+  );
   if (!response?.ok) throw new Error(JSON.stringify(response ?? { error: "unavailable" }));
   process.stdout.write(`${JSON.stringify(response)}\n`);
 };

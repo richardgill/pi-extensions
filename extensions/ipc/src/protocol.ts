@@ -79,6 +79,7 @@ type SenderOptions = {
   runtimeDir?: string;
   timeoutMs?: number;
   retryDelaysMs?: readonly number[];
+  throwOnSizeLimit?: boolean;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -140,46 +141,49 @@ const parseEvent = (input: string): IpcEvent | undefined => {
   }
 };
 
+const sizeError = (value: string, limit: number, label: string): string | undefined => {
+  const bytes = Buffer.byteLength(value);
+  if (bytes > limit) return `${label} is ${bytes} bytes (limit: ${limit} bytes)`;
+};
+
+const validateUserMessageRequest = (value: unknown): UserMessageRequest | string | undefined => {
+  if (!isRecord(value)) return undefined;
+  const keys = Object.keys(value);
+  const allowedKeys = new Set([
+    "version",
+    "requestId",
+    "type",
+    "message",
+    "deliverAs",
+    "expandPromptTemplates",
+    "displayText",
+  ]);
+  if (keys.length < 5 || keys.some((key) => !allowedKeys.has(key))) return undefined;
+  if (value.version !== 1 || value.type !== "user_message" || !isId(value.requestId))
+    return undefined;
+  const { message, deliverAs, displayText, expandPromptTemplates } = value;
+  if (typeof message !== "string" || !message.trim() || !isDeliveryMode(deliverAs))
+    return undefined;
+  const messageLabel = deliverAs === "note" ? "Note message" : "Message";
+  const messageSizeError = sizeError(message, MAX_USER_MESSAGE_BYTES, messageLabel);
+  if (messageSizeError) return messageSizeError;
+  if (displayText !== undefined) {
+    if (deliverAs !== "note" || typeof displayText !== "string" || !displayText.trim())
+      return undefined;
+    const displaySizeError = sizeError(displayText, MAX_NOTE_DISPLAY_BYTES, "Display text");
+    if (displaySizeError) return displaySizeError;
+    if (/\p{Cc}/u.test(displayText.replaceAll(/[\t\n]/g, ""))) return undefined;
+  }
+  if (expandPromptTemplates !== undefined && typeof expandPromptTemplates !== "boolean")
+    return undefined;
+  return { ...value, expandPromptTemplates: expandPromptTemplates ?? true } as UserMessageRequest;
+};
+
 export const parseUserMessageRequest = (input: string): UserMessageRequest | undefined => {
   if (Buffer.byteLength(input) > MAX_MESSAGE_BYTES) return undefined;
   try {
-    const value: unknown = JSON.parse(input);
-    if (!isRecord(value)) return undefined;
-    const keys = Object.keys(value);
-    const allowedKeys = new Set([
-      "version",
-      "requestId",
-      "type",
-      "message",
-      "deliverAs",
-      "expandPromptTemplates",
-      "displayText",
-    ]);
-    if (keys.length < 5 || keys.some((key) => !allowedKeys.has(key))) return undefined;
-    if (value.version !== 1 || value.type !== "user_message" || !isId(value.requestId))
-      return undefined;
-    if (typeof value.message !== "string" || !value.message.trim()) return undefined;
-    if (Buffer.byteLength(value.message) > MAX_USER_MESSAGE_BYTES) return undefined;
-    if (!isDeliveryMode(value.deliverAs)) return undefined;
-    if (
-      value.displayText !== undefined &&
-      (value.deliverAs !== "note" ||
-        typeof value.displayText !== "string" ||
-        !value.displayText.trim() ||
-        Buffer.byteLength(value.displayText) > MAX_NOTE_DISPLAY_BYTES ||
-        /\p{Cc}/u.test(value.displayText.replaceAll(/[\t\n]/g, "")))
-    )
-      return undefined;
-    if (
-      value.expandPromptTemplates !== undefined &&
-      typeof value.expandPromptTemplates !== "boolean"
-    ) {
-      return undefined;
-    }
-    return {
-      ...value,
-      expandPromptTemplates: value.expandPromptTemplates ?? true,
-    } as UserMessageRequest;
+    const request = validateUserMessageRequest(JSON.parse(input));
+    return typeof request === "string" ? undefined : request;
   } catch {
     return undefined;
   }
@@ -393,20 +397,38 @@ export const sendEvent = async (
   return sendWithAck(socketPath, frame, options);
 };
 
+const encodeUserMessage = (input: UserMessageInput) => {
+  const value = { version: 1, type: "user_message", ...input };
+  const request = validateUserMessageRequest(value);
+  if (typeof request === "string" || !request) return request;
+
+  const payload = JSON.stringify(value);
+  return (
+    sizeError(payload, MAX_MESSAGE_BYTES, "Encoded JSON request") ?? {
+      payload,
+      requestId: request.requestId,
+    }
+  );
+};
+
 export const sendUserMessage = async (
   sessionId: string,
   request: UserMessageInput,
   options: SenderOptions = {},
 ): Promise<UserMessageResponse | undefined> => {
-  const payload = JSON.stringify({ version: 1, type: "user_message", ...request });
-  const parsed = parseUserMessageRequest(payload);
-  if (!parsed) return undefined;
+  const encoded = encodeUserMessage(request);
+  if (typeof encoded === "string") {
+    if (options.throwOnSizeLimit) throw new Error(encoded);
+    return undefined;
+  }
+  if (!encoded) return undefined;
 
+  const { payload, requestId } = encoded;
   const socketPath = socketPathForSession(sessionId, options.runtimeDir);
   for (const delay of options.retryDelaysMs ?? RETRY_DELAYS_MS) {
     if (delay > 0) await wait(delay);
     const response = await sendAttempt(socketPath, payload, options.timeoutMs ?? ACK_TIMEOUT_MS);
-    const parsedResponse = response ? parseResponse(response, parsed.requestId) : undefined;
+    const parsedResponse = response ? parseResponse(response, requestId) : undefined;
     if (parsedResponse) return parsedResponse;
   }
   return undefined;

@@ -211,6 +211,19 @@ const rawExchange = (socketPath: string, chunks: (Buffer | string)[]): Promise<s
     socket.on("error", reject);
   });
 
+const wireUserMessage = (request: UserMessageInput): string =>
+  JSON.stringify({ version: 1, type: "user_message", ...request });
+
+const runCli = (args: string[]) => {
+  const cli = new URL("../src/cli.ts", import.meta.url);
+  // An invalid session ID ensures validation tests cannot contact a live IPC socket.
+  return spawnSync(process.execPath, ["--import", "tsx", cli.pathname, "invalid ID", ...args], {
+    encoding: "utf8",
+    input: "",
+    timeout: 5000,
+  });
+};
+
 afterEach(async () => {
   await Promise.all(
     tempDirs.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
@@ -227,7 +240,7 @@ describe("parseEnvelope", () => {
     ["an invalid task slug", JSON.stringify(envelope({ taskSlug: "bad slug" }))],
     ["an invalid timestamp", JSON.stringify(envelope({ timestamp: -1 }))],
     ["an oversized cwd", JSON.stringify(envelope({ cwd: "x".repeat(2049) }))],
-    ["an oversized frame", "x".repeat(16385)],
+    ["an oversized frame", JSON.stringify(envelope()).padEnd(16385)],
   ])("rejects %s", (_name, input) => {
     expect(parseEnvelope(input)).toBeUndefined();
   });
@@ -257,7 +270,6 @@ describe("parseUserMessageRequest", () => {
       { ...labeledNote, deliverAs: "followUp" },
       { ...labeledNote, displayText: null },
       { ...labeledNote, displayText: " " },
-      { ...labeledNote, displayText: "x".repeat(4097) },
       { ...labeledNote, displayText: "text\x1b[31m" },
     ]) {
       expect(parseUserMessageRequest(JSON.stringify(invalid))).toBeUndefined();
@@ -281,6 +293,72 @@ describe("parseUserMessageRequest", () => {
       parseUserMessageRequest(JSON.stringify({ ...request(), unexpected: true })),
     ).toBeUndefined();
   });
+});
+
+describe("user message size limits", () => {
+  const note = {
+    requestId: randomUUID(),
+    deliverAs: "note",
+    message: "é".repeat(4096),
+    displayText: "é".repeat(2048),
+  } as const;
+  const escaped = { ...note, message: "\x01".repeat(1000) };
+  const frameLimit = {
+    ...escaped,
+    message: escaped.message + "x".repeat(16384 - Buffer.byteLength(wireUserMessage(escaped))),
+  };
+
+  testCases.each([
+    {
+      name: "ASCII display text",
+      atLimit: { ...note, displayText: "x".repeat(4096) },
+      overLimit: { ...note, displayText: "x".repeat(4097) },
+      error: "Display text is 4097 bytes (limit: 4096 bytes)",
+    },
+    {
+      name: "multibyte display text",
+      atLimit: note,
+      overLimit: { ...note, displayText: `${note.displayText}x` },
+      error: "Display text is 4097 bytes (limit: 4096 bytes)",
+    },
+    {
+      name: "hidden note context",
+      atLimit: note,
+      overLimit: { ...note, message: `${note.message}x` },
+      error: "Note message is 8193 bytes (limit: 8192 bytes)",
+    },
+    {
+      name: "encoded JSON after escaping",
+      atLimit: frameLimit,
+      overLimit: { ...frameLimit, message: `${frameLimit.message}x` },
+      error: "Encoded JSON request is 16385 bytes (limit: 16384 bytes)",
+    },
+  ])(
+    "enforces the $name limit and reports the byte count",
+    async ({ atLimit, overLimit, error }) => {
+      const { socketPath, sendUserMessage, fake, shutdown } = await startParentHarness();
+      try {
+        expect(parseUserMessageRequest(wireUserMessage(atLimit))).toMatchObject(atLimit);
+        expect(await sendUserMessage(atLimit)).toMatchObject({ ok: true, delivery: "note" });
+        expect(fake.events).toEqual([
+          {
+            channel: NOTE_RECEIVED_EVENT,
+            data: { message: atLimit.message, displayText: atLimit.displayText },
+          },
+        ]);
+        expect(parseUserMessageRequest(wireUserMessage(overLimit))).toBeUndefined();
+        expect(await sendUserMessage(overLimit)).toBeUndefined();
+        expect(await rawExchange(socketPath, [wireUserMessage(overLimit)])).toBe("");
+
+        const cli = runCli(["--note", "--display", overLimit.displayText, overLimit.message]);
+        expect(cli.status).toBe(1);
+        expect(cli.stdout).toBe("");
+        expect(cli.stderr.trim()).toBe(error);
+      } finally {
+        await shutdown();
+      }
+    },
+  );
 });
 
 describe("ipc configuration", () => {
@@ -588,7 +666,7 @@ describe("inbound user messages", () => {
     await emit(harness.fake, "session_shutdown", next);
   });
 
-  it("deduplicates request IDs and ignores malformed or oversized frames", async () => {
+  it("deduplicates request IDs and ignores malformed frames", async () => {
     const harness = await startParentHarness();
     const requestId = randomUUID();
     const request = {
@@ -601,7 +679,6 @@ describe("inbound user messages", () => {
     await harness.sendUserMessage(request);
     expect(harness.fake.userMessages).toHaveLength(1);
     expect(await rawExchange(harness.socketPath, ["{}"]).then((response) => response)).toBe("");
-    expect(await rawExchange(harness.socketPath, ["x".repeat(16385)])).toBe("");
     await harness.shutdown();
   });
 
@@ -611,16 +688,7 @@ describe("inbound user messages", () => {
     ["--follow-up", "--display=label", "would be a prompt"],
     ["--note", "--display"],
   ])("rejects invalid CLI display flags (%s)", (...args) => {
-    const cli = new URL("../src/cli.ts", import.meta.url);
-    const result = spawnSync(
-      process.execPath,
-      ["--import", "tsx", cli.pathname, randomUUID(), ...args],
-      {
-        encoding: "utf8",
-        input: "",
-        timeout: 5000,
-      },
-    );
+    const result = runCli(args);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Usage: pi-ipc-send");
   });
@@ -684,7 +752,24 @@ describe("generic IPC events", () => {
     }
   });
 
-  it("disconnects malformed or oversized event frames without dispatch or ACK", async () => {
+  it("accepts events at the shared frame limit but not one byte over", async () => {
+    const { socketPath, fake, shutdown } = await startParentHarness();
+    const payload = "x".repeat(
+      16384 - Buffer.byteLength(JSON.stringify({ ...frame, payload: "" })),
+    );
+    try {
+      expect(await sendEvent(socketPath, { topic, payload })).toBe(true);
+      await expect(sendEvent(socketPath, { topic, payload: `${payload}x` })).resolves.toBe(false);
+      expect(
+        await rawExchange(socketPath, [JSON.stringify({ ...frame, payload: `${payload}x` })]),
+      ).toBe("");
+      expect(fake.events).toEqual([{ channel: IPC_EVENT, data: { topic, payload } }]);
+    } finally {
+      await shutdown();
+    }
+  });
+
+  it("disconnects malformed event frames without dispatch or ACK", async () => {
     const { socketPath, fake, shutdown } = await startParentHarness();
     const invalidUtf8 = Buffer.from(JSON.stringify({ ...frame, payload: "?" }));
     invalidUtf8[invalidUtf8.indexOf("?")] = 0xff;
@@ -696,7 +781,6 @@ describe("generic IPC events", () => {
       JSON.stringify({ ...frame, extra: true }),
       JSON.stringify({ ...frame, topic: "invalid topic" }),
       JSON.stringify({ ...frame, topic: "x".repeat(129) }),
-      JSON.stringify({ ...frame, payload: "é".repeat(8192) }),
     ];
     try {
       for (const input of invalid) expect(await rawExchange(socketPath, [input])).toBe("");
