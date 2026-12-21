@@ -103,7 +103,7 @@ class BashResultRenderComponent extends Container {}
 
 class BashOutputPreviewComponent implements Component {
   private cachedWidth: number | undefined;
-  private cachedLines: string[] | undefined;
+  private cachedLines: readonly string[] | undefined;
   private cachedSkipped: number | undefined;
 
   constructor(

@@ -11,7 +11,13 @@ import { contextCommands } from "../src/extension";
 type Notification = { message: string; level: string };
 
 const createHarness = (
-  result: ExecResult = { stdout: "diff output", stderr: "", code: 0, killed: false },
+  result: ExecResult = {
+    stdout: "diff output",
+    stderr: "",
+    code: 0,
+    killed: false,
+    truncated: false,
+  },
 ) => {
   const commands = new Map<string, Omit<RegisteredCommand, "name" | "sourceInfo">>();
   const events: string[] = [];
@@ -108,6 +114,7 @@ describe("contextCommands", () => {
       stderr: "diagnostic",
       code: 0,
       killed: false,
+      truncated: false,
     });
     contextCommands({
       commands: [
@@ -166,6 +173,7 @@ describe("contextCommands", () => {
       stderr: "not a git repository",
       code: 128,
       killed: false,
+      truncated: false,
     });
     contextCommands({
       commands: [{ name: "diff", description: "Load diff", command: "/bin/diff" }],

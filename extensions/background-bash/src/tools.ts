@@ -1,4 +1,3 @@
-import { StringEnum } from "@earendil-works/pi-ai";
 import {
   createBashToolDefinition,
   formatSize,
@@ -7,6 +6,7 @@ import {
   type BashToolDetails,
   type ExtensionAPI,
   type ExtensionContext,
+  type ExtensionToolContext,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Text, type Component } from "@earendil-works/pi-tui";
@@ -38,14 +38,19 @@ export const BashInputSchema = Type.Object({
   ),
   timeout: Type.Optional(Type.Integer({ minimum: 1, description: "Timeout in whole seconds" })),
   timeoutAction: Type.Optional(
-    StringEnum(["background", "kill"] as const, {
+    Type.Unsafe<"background" | "kill">({
+      type: "string",
+      enum: ["background", "kill"],
       description: "Keep running in the background or kill when the timeout expires",
     }),
   ),
 });
 
 export const BashProcessInputSchema = Type.Object({
-  action: StringEnum(["list", "peek", "kill"] as const),
+  action: Type.Unsafe<"list" | "peek" | "kill">({
+    type: "string",
+    enum: ["list", "peek", "kill"],
+  }),
   pgid: Type.Optional(Type.Integer({ minimum: 1, description: "Process group ID" })),
 });
 
@@ -359,7 +364,7 @@ const runBash = async ({
 }: {
   toolCallId: string;
   pi: ExtensionAPI;
-  ctx: ExtensionContext;
+  ctx: ExtensionToolContext;
   input: BashInput;
   signal: AbortSignal | undefined;
   onUpdate: AgentToolUpdateCallback<BackgroundBashDetails | undefined> | undefined;
@@ -400,7 +405,8 @@ const runBash = async ({
       ctx,
     )
     .then(
-      () => ({}),
+      // Pi reports non-zero exits as isError results; keep them on the thrown-error path.
+      (result): RawOutcome => (result.isError ? { error: new Error(resultText(result)) } : {}),
       (error) => ({ error: error instanceof Error ? error : new Error(String(error)) }),
     );
   onUpdate?.({ content: [], details: undefined });

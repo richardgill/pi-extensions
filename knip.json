@@ -1,6 +1,13 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "workspaces": {
+    "extensions/account-failover": {
+      "entry": [
+        "tests/**/*.{unit,integration,e2e}.test.ts",
+        "tests/testing/{network-guard,compact-command,status-entry}.ts"
+      ],
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
+    },
     "extensions/background-bash": {
       "entry": ["src/index.ts", "tests/**/*.{unit,integration,e2e}.test.ts"],
       "project": ["src/**/*.ts", "tests/**/*.ts"]
