@@ -1,14 +1,24 @@
-import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import { lazyStream, type AssistantMessage, type ProviderHeaders } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
   compact,
+  SettingsManager,
   type AgentBeforeSettleEvent,
   type ExtensionAPI,
   type ExtensionContext,
+  type ModelRegistry,
   type SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
 
-import { BASE_PROVIDER, quotaReason, loadConfig, nextSlots, slotProvider } from "./slots";
+import { BASE_PROVIDER, loadConfig, nextSlots, quotaReason, slotLoginProvider } from "./slots";
+
+type State = {
+  slots: string[];
+  // The slot whose ChatGPT login `openai` requests use. In memory, per process.
+  active: string;
+  tried: Set<string>;
+  registry?: ModelRegistry;
+};
 
 export default (pi: ExtensionAPI) => {
   const config = loadConfig();
@@ -24,45 +34,77 @@ export default (pi: ExtensionAPI) => {
     return;
   }
 
-  const { slots } = config;
-  // Until a session exposes the registry, slots mirror the built-in catalog.
-  let baseModels = (): readonly Model<Api>[] => base.getModels();
-  slots
+  const state: State = { slots: config.slots, active: config.slots[0]!, tried: new Set() };
+  state.slots
     .filter((slot) => slot !== BASE_PROVIDER)
-    .forEach((slot) => pi.registerProvider(slotProvider(base, slot, () => baseModels())));
-
-  pi.on("session_start", (_event, ctx) => {
-    const registry = ctx.modelRegistry;
-    baseModels = () => registry.getModelsOfType("chat", BASE_PROVIDER);
+    .forEach((slot) => pi.registerProvider(slotLoginProvider(base, slot)));
+  // Pi keeps its built-in provider (models, catalog, models.json) and routes every request through here.
+  pi.registerProvider(BASE_PROVIDER, {
+    api: "openai-responses",
+    streamSimple: (model, context, options) =>
+      lazyStream(
+        model,
+        async () =>
+          base.streamSimple(model, context, {
+            ...options,
+            ...(await activeAuth(state, options?.headers)),
+          }),
+        undefined,
+        options?.signal,
+      ),
   });
 
-  const tried = new Set<string>();
-  pi.on("agent_settled", () => tried.clear());
-  pi.on("agent_before_settle", (event, ctx) => failOver({ pi, slots, tried, event, ctx }));
-  pi.on("session_before_compact", (event, ctx) => compactWithFailover({ pi, slots, event, ctx }));
+  pi.on("session_start", (_event, ctx) => {
+    state.registry = ctx.modelRegistry;
+    showActive(ctx, state);
+  });
+  pi.on("agent_settled", () => state.tried.clear());
+  pi.on("agent_before_settle", (event, ctx) => failOver(state, event, ctx));
+  pi.on("session_before_compact", (event, ctx) => compactWithFailover({ pi, state, event, ctx }));
+  pi.registerCommand("account", {
+    description: "Show or switch the ChatGPT account used for OpenAI requests",
+    getArgumentCompletions: (prefix) =>
+      state.slots
+        .filter((slot) => slot.startsWith(prefix))
+        .map((slot) => ({ value: slot, label: slot })),
+    handler: async (args, ctx) => switchAccountCommand(state, args.trim(), ctx),
+  });
 };
 
-type FailOverInput = {
-  pi: ExtensionAPI;
-  slots: string[];
-  tried: Set<string>;
-  event: AgentBeforeSettleEvent;
-  ctx: ExtensionContext;
+// Never an API key: even base `openai` must have a stored ChatGPT login.
+const activeAuth = async (state: State, headers: ProviderHeaders | undefined) => {
+  const result = await state.registry?.getProviderAuth(state.active);
+  if (result?.source !== "OAuth")
+    throw new Error(`Account failover: ${state.active} has no ChatGPT login`);
+  return { apiKey: result.auth.apiKey, headers: { ...headers, ...result.auth.headers } };
 };
 
-const failOver = async ({ pi, slots, tried, event, ctx }: FailOverInput) => {
+const isSignedIn = async (registry: ModelRegistry, slot: string) => {
+  const result = await registry.getProviderAuth(slot).catch(() => undefined);
+  return result?.source === "OAuth";
+};
+
+const showActive = (ctx: ExtensionContext, state: State) =>
+  ctx.ui.setStatus(
+    "account-failover",
+    state.active === state.slots[0] ? undefined : `account: ${state.active}`,
+  );
+
+const failOver = async (state: State, event: AgentBeforeSettleEvent, ctx: ExtensionContext) => {
   const failed = event.context.contextEntries.at(-1);
   const message = failed?.messages.at(-1);
-  if (event.outcome !== "error" || !failed || !isSlotQuotaError(message, slots)) return;
+  if (event.outcome !== "error" || !failed || !isQuotaError(message)) return;
 
-  const from = message.provider;
-  tried.add(from);
-  const to = await switchToNextSlot({ pi, slots, tried, ctx, from, modelId: message.model });
+  const from = state.active;
+  state.tried.add(from);
+  const to = await nextSignedInSlot(state, ctx.modelRegistry, from);
   if (!to) {
-    ctx.ui.notify(`Account failover: every account hit its limit (${from})`, "error");
+    ctx.ui.notify(`Account failover: no account left to try (${from} hit its limit)`, "error");
     return;
   }
 
+  state.active = to;
+  showActive(ctx, state);
   ctx.ui.notify(
     `Account failover: ${from} -> ${to} (${quotaReason(message.errorMessage)})`,
     "warning",
@@ -78,77 +120,80 @@ const failOver = async ({ pi, slots, tried, event, ctx }: FailOverInput) => {
 
 type ContextMessage = AgentBeforeSettleEvent["context"]["contextMessages"][number];
 
-const isSlotQuotaError = (
-  message: ContextMessage | undefined,
-  slots: string[],
-): message is AssistantMessage =>
+const isQuotaError = (message: ContextMessage | undefined): message is AssistantMessage =>
   message?.role === "assistant" &&
   message.stopReason === "error" &&
-  slots.includes(message.provider) &&
+  message.provider === BASE_PROVIDER &&
   quotaReason(message.errorMessage) !== undefined;
 
-type SwitchInput = Omit<FailOverInput, "event"> & { from: string; modelId: string };
-
-const switchToNextSlot = async ({ pi, slots, tried, ctx, from, modelId }: SwitchInput) => {
-  // setModel resets thinking to the configured default, even for the same model ID.
-  const thinkingLevel = pi.getThinkingLevel();
-  for (const slot of nextSlots(slots, from, tried)) {
-    tried.add(slot);
-    const model = signedInModel(ctx, slot, modelId);
-    if (model && (await pi.setModel(model))) {
-      pi.setThinkingLevel(thinkingLevel);
-      return slot;
-    }
+const nextSignedInSlot = async (state: State, registry: ModelRegistry, from: string) => {
+  for (const slot of nextSlots(state.slots, from, state.tried)) {
+    state.tried.add(slot);
+    if (await isSignedIn(registry, slot)) return slot;
   }
   return undefined;
 };
 
-// Only move onto ChatGPT sign-in; `openai` may otherwise fall back to a paid API key.
-const signedInModel = (ctx: ExtensionContext, slot: string, modelId: string) => {
-  const model = ctx.modelRegistry.find(slot, modelId);
-  return model && ctx.modelRegistry.isUsingOAuth(model) ? model : undefined;
-};
-
 type CompactInput = {
   pi: ExtensionAPI;
-  slots: string[];
+  state: State;
   event: SessionBeforeCompactEvent;
   ctx: ExtensionContext;
 };
 
-// Pi has no hook after a failed summary, so summarize here and move on to the next slot on quota errors.
-const compactWithFailover = async ({ pi, slots, event, ctx }: CompactInput) => {
-  const current = ctx.model;
-  if (!current || !slots.includes(current.provider)) return;
+// Pi has no hook to replace a failed summary, so summarize here and switch slots on quota errors.
+const compactWithFailover = async ({ pi, state, event, ctx }: CompactInput) => {
+  const model = ctx.model;
+  if (model?.provider !== BASE_PROVIDER) return;
 
-  const fallbacks = nextSlots(slots, current.provider, new Set())
-    .map((slot) => signedInModel(ctx, slot, current.id))
-    .filter((model) => model !== undefined);
-  for (const model of [current, ...fallbacks]) {
-    try {
-      const compaction = await compact(
-        event.preparation,
-        model,
-        undefined,
-        undefined,
-        event.customInstructions,
-        event.signal,
-        pi.getThinkingLevel(),
-        (request, context, options) => ctx.modelRegistry.streamSimple(request, context, options),
-      );
-      if (model !== current)
-        ctx.ui.notify(`Account failover: compacted on ${model.provider}`, "warning");
-      return { compaction };
-    } catch (error) {
-      if (event.signal.aborted) return { cancel: true };
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      if (!quotaReason(errorMessage)) {
-        ctx.ui.notify(errorMessage, "error");
-        return { cancel: true };
+  const first = state.active;
+  const retry = SettingsManager.inMemory(pi.getSettings()).getRetrySettings();
+  for (const slot of [first, ...nextSlots(state.slots, first, new Set())]) {
+    if (slot === first || (await isSignedIn(ctx.modelRegistry, slot))) {
+      state.active = slot;
+      try {
+        const compaction = await compact(
+          event.preparation,
+          model,
+          undefined,
+          undefined,
+          event.customInstructions,
+          event.signal,
+          pi.getThinkingLevel(),
+          (...request) => ctx.modelRegistry.streamSimple(...request),
+          undefined,
+          retry,
+        );
+        showActive(ctx, state);
+        if (slot !== first)
+          ctx.ui.notify(`Account failover: ${first} -> ${slot} (compaction)`, "warning");
+        return { compaction };
+      } catch (error) {
+        state.active = first;
+        if (event.signal.aborted) return { cancel: true };
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        if (!quotaReason(errorMessage)) {
+          ctx.ui.notify(errorMessage, "error");
+          return { cancel: true };
+        }
       }
     }
   }
 
-  ctx.ui.notify("Account failover: compaction failed, every account hit its limit", "error");
+  ctx.ui.notify("Account failover: compaction failed, no account left to try", "error");
   return { cancel: true };
+};
+
+const switchAccountCommand = async (state: State, slot: string, ctx: ExtensionContext) => {
+  if (!slot) return ctx.ui.notify(`Account: ${state.active}`, "info");
+  if (!state.slots.includes(slot)) {
+    return ctx.ui.notify(`Unknown account ${slot}; slots: ${state.slots.join(", ")}`, "error");
+  }
+  if (!(await isSignedIn(ctx.modelRegistry, slot))) {
+    return ctx.ui.notify(`${slot} has no ChatGPT login; use /login`, "error");
+  }
+
+  state.active = slot;
+  showActive(ctx, state);
+  ctx.ui.notify(`Account: ${slot}`, "info");
 };

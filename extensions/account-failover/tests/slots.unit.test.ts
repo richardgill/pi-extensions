@@ -2,19 +2,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Provider } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  configSchema,
-  loadConfig,
-  nextSlots,
-  quotaReason,
-  slotModels,
-  withoutUnsupportedFields,
-} from "../src/slots";
+import { configSchema, loadConfig, nextSlots, quotaReason, slotLoginProvider } from "../src/slots";
 
 const testCases = it;
+
+type OAuthAuth = NonNullable<Provider["auth"]["oauth"]>;
 
 const quotaCases = [
   { label: "bare 429", message: "429 status code (no body)", reason: "rate limit" },
@@ -88,11 +83,9 @@ const loadCases = [
   { label: "missing file", content: undefined, loaded: false },
   { label: "empty slot list", content: '{ "slots": [] }', loaded: false },
   { label: "malformed JSONC", content: '{ "slots": [', loaded: false },
+  { label: "unknown fields", content: '{ "slots": ["openai"], "discover": true }', loaded: false },
   { label: "valid file", content: '{ "slots": ["openai"] } // primary only', loaded: true },
 ];
-
-const model = (overrides: Partial<Model<Api>>) =>
-  ({ id: "gpt-6", provider: "openai", api: "openai-responses", ...overrides }) as Model<Api>;
 
 describe("quotaReason", () => {
   testCases.each(quotaCases)("$label", ({ message, reason }) => {
@@ -127,38 +120,18 @@ describe("loadConfig", () => {
   });
 });
 
-describe("withoutUnsupportedFields", () => {
-  it("strips fields ChatGPT sign-in rejects and keeps the rest", () => {
-    const payload = {
-      model: "gpt-6",
-      input: [],
-      reasoning: { effort: "high" },
-      max_output_tokens: 100,
-      temperature: 0.5,
-      prompt_cache_retention: "24h",
-      prompt_cache_options: { ttl: "30m" },
-    };
+describe("slotLoginProvider", () => {
+  it("offers only ChatGPT sign-in under the slot id, with no models", () => {
+    const oauth = { name: "OpenAI (ChatGPT subscription)" } as OAuthAuth;
+    const base = { id: "openai", auth: { apiKey: {}, oauth } } as Provider;
 
-    expect(withoutUnsupportedFields(payload)).toEqual({
-      model: "gpt-6",
-      input: [],
-      reasoning: { effort: "high" },
+    const provider = slotLoginProvider(base, "openai-account-2");
+
+    expect(provider).toMatchObject({
+      id: "openai-account-2",
+      auth: { oauth: { name: "OpenAI (ChatGPT subscription) · openai-account-2" } },
     });
-  });
-});
-
-describe("slotModels", () => {
-  it("re-homes Responses chat models and disables mid-conversation effort", () => {
-    const models = [
-      model({ compat: { supportsMidConvoEffort: true, supportsStrictMode: true } }),
-      model({ id: "decisions", api: "openai-decisions" as Api }),
-    ];
-
-    expect(slotModels(models, "openai-account-2")).toEqual([
-      model({
-        provider: "openai-account-2",
-        compat: { supportsMidConvoEffort: false, supportsStrictMode: true },
-      }),
-    ]);
+    expect(provider.auth.apiKey).toBeUndefined();
+    expect(provider.getModels()).toEqual([]);
   });
 });

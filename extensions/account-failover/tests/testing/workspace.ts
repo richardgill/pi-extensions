@@ -28,14 +28,12 @@ type WorkspaceOptions = {
   baseUrl: string;
   slots: string[];
   loggedIn: string[];
-  // Slots Pi selects at startup resolve before session_start, so they need their own models.json baseUrl.
-  startupSlot?: string;
   settings?: Record<string, unknown>;
 };
 
 type RunOptions = { prompts: string[]; env?: Record<string, string> };
 
-type SessionEntry = { type: string } & Record<string, unknown>;
+export type SessionEntry = { type: string } & Record<string, unknown>;
 
 const writeJson = (file: string, value: unknown) =>
   writeFileSync(file, JSON.stringify(value, null, 2), "utf8");
@@ -56,13 +54,7 @@ const isolatedEnv = (): NodeJS.ProcessEnv =>
     Object.entries(process.env).filter(([name]) => !/API_KEY|TOKEN|SECRET/i.test(name)),
   );
 
-export const createWorkspace = ({
-  baseUrl,
-  slots,
-  loggedIn,
-  startupSlot = "openai",
-  settings,
-}: WorkspaceOptions) => {
+export const createWorkspace = ({ baseUrl, slots, loggedIn, settings }: WorkspaceOptions) => {
   const root = mkdtempSync(path.join(tmpdir(), "pi-account-failover-e2e-"));
   const agentDir = path.join(root, "agent");
   const projectDir = path.join(root, "project");
@@ -71,15 +63,13 @@ export const createWorkspace = ({
   mkdirSync(projectDir, { recursive: true });
 
   writeJson(path.join(agentDir, "account-failover.jsonc"), { slots });
-  writeJson(path.join(agentDir, "models.json"), {
-    providers: { openai: { baseUrl }, [startupSlot]: { baseUrl } },
-  });
+  writeJson(path.join(agentDir, "models.json"), { providers: { openai: { baseUrl } } });
   writeJson(
     path.join(agentDir, "auth.json"),
     Object.fromEntries(loggedIn.map((slot) => [slot, fakeCredential(slot)])),
   );
   writeJson(path.join(agentDir, "settings.json"), {
-    // setModel resets thinking to this default; failover must keep the CLI's "high".
+    // A model switch would reset thinking to this default; failover must keep the CLI's "high".
     defaultThinkingLevel: "medium",
     retry: { maxRetries: 1, baseDelayMs: 1 },
     ...settings,
@@ -88,7 +78,7 @@ export const createWorkspace = ({
   const run = ({ prompts, env }: RunOptions) =>
     runPi({
       cwd: projectDir,
-      args: ["--model", `${startupSlot}/${MODEL_ID}`, "--thinking", "high", "-p", ...prompts],
+      args: ["--model", `openai/${MODEL_ID}`, "--thinking", "high", "-p", ...prompts],
       env: {
         ...isolatedEnv(),
         PI_CODING_AGENT_DIR: agentDir,

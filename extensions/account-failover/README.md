@@ -1,8 +1,8 @@
 # account-failover
 
-Automatic same-model failover across ChatGPT subscription accounts.
+Automatic failover across ChatGPT subscription accounts.
 
-When the active account hits a usage or rate limit, Pi switches to the same model on the next account and continues the turn.
+Requests always use Pi's `openai` provider; the extension only chooses which account's login they carry. When the active account hits a usage or rate limit, Pi switches to the next account and continues the turn on the same model.
 
 ## Config
 
@@ -19,13 +19,15 @@ When the active account hits a usage or rate limit, Pi switches to the same mode
 ## Usage
 
 - `/login`: each `openai-account-N` slot has its own login entry.
-- `/model`: pick any slot manually, e.g. `openai-account-2/gpt-6.3-astra`.
-- `/compact`: works on any slot. If the active account is out of quota, the summary runs on the next slot.
+- `/account`: shows the active account. `/account openai-account-2` switches to it.
+- `/model`, presets and thinking level are unaffected: models stay `openai/<model>` on every account.
+- The footer shows the active account when it is not the primary.
+- `/compact`: uses the active account. If it is out of quota, the summary runs on the next account.
 
 ## Behavior
 
 - Fails over only on usage-limit or rate-limit errors, after Pi's own retries. It never fails over on cancellation, context overflow, or other errors.
-- Tries each slot at most once per failover chain. When every slot has been tried, it stops.
-- Slots without a ChatGPT login are skipped.
-- Failover never uses API keys, including `OPENAI_API_KEY`.
-- Slot requests omit fields that ChatGPT subscriptions reject, and set reasoning effort directly.
+- Tries each account at most once per failover chain. When every account has been tried, it stops.
+- Accounts without a ChatGPT login are skipped.
+- Never uses API keys, including `OPENAI_API_KEY`: `openai` requests fail unless the active account has a ChatGPT login.
+- The active account is kept in memory for the Pi process.

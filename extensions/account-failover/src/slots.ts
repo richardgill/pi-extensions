@@ -1,16 +1,8 @@
-import type { Api, Model, Provider } from "@earendil-works/pi-ai";
+import type { Provider } from "@earendil-works/pi-ai";
 import { loadConfigOrDefault } from "@richardgill/pi-config";
 import { z } from "zod";
 
 export const BASE_PROVIDER = "openai";
-const SLOT_API = "openai-responses";
-// Pi strips these only when the provider id is exactly `openai`; ChatGPT sign-in rejects them.
-const CHATGPT_UNSUPPORTED_FIELDS = [
-  "max_output_tokens",
-  "temperature",
-  "prompt_cache_retention",
-  "prompt_cache_options",
-];
 const USAGE_LIMIT_ERROR = /usage.?limit|quota/i;
 const RATE_LIMIT_ERROR = /(?<![a-z0-9])429(?![a-z0-9])|rate.?limit|too many requests/i;
 
@@ -26,7 +18,12 @@ type LoadedConfig = z.infer<typeof configSchema> | { error: string };
 
 export const loadConfig = (): LoadedConfig => {
   try {
-    return loadConfigOrDefault({ filename: "account-failover.jsonc", schema: configSchema });
+    // Template rendering rebuilds objects from known keys, which would hide unknown fields.
+    return loadConfigOrDefault({
+      filename: "account-failover.jsonc",
+      schema: configSchema,
+      renderTemplates: false,
+    });
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
@@ -47,38 +44,8 @@ export const nextSlots = (slots: string[], from: string, tried: ReadonlySet<stri
   );
 };
 
-export const withoutUnsupportedFields = (payload: unknown): unknown => {
-  if (typeof payload !== "object" || payload === null) return payload;
-  return Object.fromEntries(
-    Object.entries(payload).filter(([key]) => !CHATGPT_UNSUPPORTED_FIELDS.includes(key)),
-  );
-};
-
-export const slotModels = (baseModels: readonly Model<Api>[], slot: string): Model<Api>[] =>
-  baseModels
-    .filter((model) => model.api === SLOT_API)
-    .map((model) => ({
-      ...model,
-      provider: slot,
-      // Sign in with ChatGPT rejects configuration_update items; send reasoning.effort instead.
-      compat: { ...model.compat, supportsMidConvoEffort: false },
-    }));
-
-type PayloadOptions = { onPayload?: (payload: unknown, model: Model<Api>) => unknown };
-
-const withPayloadCleanup = <Options extends PayloadOptions>(options?: Options): Options =>
-  ({
-    ...options,
-    onPayload: async (payload: unknown, model: Model<Api>) =>
-      withoutUnsupportedFields((await options?.onPayload?.(payload, model)) ?? payload),
-  }) as Options;
-
-// Clone of the native ChatGPT provider: its own /login entry and credentials, OAuth only.
-export const slotProvider = (
-  base: Provider,
-  slot: string,
-  baseModels: () => readonly Model<Api>[],
-): Provider => {
+// Login-only provider: its own /login entry and stored ChatGPT credential, OAuth only and no models.
+export const slotLoginProvider = (base: Provider, slot: string): Provider => {
   const oauth = base.auth.oauth;
   if (!oauth) throw new Error(`${BASE_PROVIDER} provider has no ChatGPT sign-in`);
 
@@ -86,11 +53,10 @@ export const slotProvider = (
   return {
     id: slot,
     name,
-    baseUrl: base.baseUrl,
     auth: { oauth: { ...oauth, name } },
-    getModels: () => slotModels(baseModels(), slot),
-    stream: (model, context, options) => base.stream(model, context, withPayloadCleanup(options)),
-    streamSimple: (model, context, options) =>
-      base.streamSimple(model, context, withPayloadCleanup(options)),
+    getModels: () => [],
+    // Unreachable without models; the Provider contract still requires them.
+    stream: (model, context, options) => base.stream(model, context, options),
+    streamSimple: (model, context, options) => base.streamSimple(model, context, options),
   };
 };
