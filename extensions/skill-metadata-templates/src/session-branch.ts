@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { dirname } from "node:path";
 
 import {
   SessionManager,
@@ -47,6 +48,8 @@ const createEmptyChildSession = (
   const childFile = child.getSessionFile();
   const header = child.getHeader();
   if (!childFile || !header) throw new Error("Failed to create the delegated child session.");
+  // SessionManager creates session directories lazily on first write.
+  fs.mkdirSync(dirname(childFile), { recursive: true });
   fs.writeFileSync(childFile, `${JSON.stringify(header)}\n`, { flag: "wx" });
   return childFile;
 };

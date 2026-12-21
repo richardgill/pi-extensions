@@ -19,7 +19,7 @@
     "zod": "4.3.6"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "0.83.0"
+    "@earendil-works/pi-coding-agent": "1.10.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

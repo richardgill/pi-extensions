@@ -12,6 +12,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   type MessageRenderer,
+  type MessageRenderOptions,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, test as testCases, vi } from "vitest";
 
@@ -55,6 +56,13 @@ type FakePi = {
 
 const tempDirs: string[] = [];
 
+const renderOptions: MessageRenderOptions = {
+  expanded: false,
+  outputPad: 0,
+  keyText: () => "",
+  keyHint: () => "",
+};
+
 const createTempDir = async (): Promise<string> => {
   const directory = await mkdtemp(join(tmpdir(), "pi-ipc-test-"));
   tempDirs.push(directory);
@@ -76,6 +84,7 @@ const createPi = (
     stderr: "",
     code: 0,
     killed: false,
+    truncated: false,
   },
 ): FakePi => {
   const handlers = new Map<string, Handler[]>();
@@ -190,7 +199,7 @@ const renderFriendlyNotification = (taskSlug: string): string[] => {
       details: { ...value, output: "task complete" },
       timestamp: 0,
     },
-    { expanded: false, outputPad: 0 },
+    renderOptions,
     {
       fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
     } as never,
@@ -589,14 +598,13 @@ describe("inbound user messages", () => {
       },
     ]);
     const render = harness.fake.renderers.get(message.customType)!;
-    const options = { expanded: false, outputPad: 0 };
     const theme = { fg: (_color: string, text: string) => text } as never;
     expect(
-      render(message, options, theme)
+      render(message, renderOptions, theme)
         ?.render(200)
         .map((line) => line.trimEnd()),
     ).toEqual(["Build passed"]);
-    expect(render({ ...message, details: undefined }, options, theme)).toBeUndefined();
+    expect(render({ ...message, details: undefined }, renderOptions, theme)).toBeUndefined();
     await harness.shutdown();
   });
 
@@ -925,6 +933,7 @@ describe("extension lifecycle", () => {
       stderr: "",
       code: 0,
       killed: false,
+      truncated: false,
     });
     await expect.poll(() => harness.fake.messages.length).toBe(1);
     await harness.shutdown();
@@ -956,6 +965,7 @@ describe("extension lifecycle", () => {
       stderr: "",
       code: 0,
       killed: false,
+      truncated: false,
     });
     await expect.poll(() => harness.fake.messages).toEqual([]);
   });

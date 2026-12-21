@@ -21,7 +21,7 @@ const driveTui = ({
   finish: string;
   width?: number;
 }) => {
-  const frames: string[][] = [];
+  const frames: (readonly string[])[] = [];
   const tui = { requestRender: vi.fn() } as unknown as FactoryArgs[0];
   const keybindings = {} as FactoryArgs[2];
   const theme = {
