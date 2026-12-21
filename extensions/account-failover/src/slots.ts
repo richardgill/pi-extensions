@@ -1,16 +1,17 @@
 import type { Provider } from "@earendil-works/pi-ai";
+import type { CompactionEntry, FileOperations } from "@earendil-works/pi-coding-agent";
 import { loadConfigOrDefault } from "@richardgill/pi-config";
 import { z } from "zod";
 
 export const BASE_PROVIDER = "openai";
-const USAGE_LIMIT_ERROR = /usage.?limit|quota/i;
-const RATE_LIMIT_ERROR = /(?<![a-z0-9])429(?![a-z0-9])|rate.?limit|too many requests/i;
+const USAGE_LIMIT_ERROR = /usage.?limit|insufficient_quota|quota.?exceeded/i;
+const RATE_LIMIT_ERROR = /(?<![a-z0-9_])429(?![a-z0-9_])|rate.?limit|too many requests/i;
 
-const slotId = z.union([z.literal(BASE_PROVIDER), z.string().regex(/^openai-account-\d+$/)]);
+const extraSlot = z.string().regex(/^openai-account-\d+$/);
+// Pi checks the `openai` login before every openai request, so it is always the primary.
 export const configSchema = z.strictObject({
   slots: z
-    .array(slotId)
-    .min(1)
+    .tuple([z.literal(BASE_PROVIDER)], extraSlot)
     .refine((slots) => new Set(slots).size === slots.length, "Duplicate slots"),
 });
 
@@ -42,6 +43,25 @@ export const nextSlots = (slots: string[], from: string, tried: ReadonlySet<stri
   return [...slots.slice(start), ...slots.slice(0, start)].filter(
     (slot) => slot !== from && !tried.has(slot),
   );
+};
+
+// Drop inherited Authorization headers (e.g. models.json `authHeader`) so the active login's key wins.
+export const withoutAuthorization = <Value>(headers: Record<string, Value> | undefined) =>
+  headers &&
+  Object.fromEntries(
+    Object.entries(headers).filter(([name]) => name.toLowerCase() !== "authorization"),
+  );
+
+// Pi ignores file lists on extension-made compactions, and this extension makes every openai summary.
+export const restoreFileOps = (fileOps: FileOperations, previous: CompactionEntry | undefined) => {
+  if (!previous?.fromHook) return;
+  const { readFiles, modifiedFiles } = (previous.details ?? {}) as {
+    readFiles?: unknown;
+    modifiedFiles?: unknown;
+  };
+  if (Array.isArray(readFiles)) readFiles.forEach((file: string) => fileOps.read.add(file));
+  if (Array.isArray(modifiedFiles))
+    modifiedFiles.forEach((file: string) => fileOps.edited.add(file));
 };
 
 // Login-only provider: its own /login entry and stored ChatGPT credential, OAuth only and no models.

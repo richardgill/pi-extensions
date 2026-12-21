@@ -27,6 +27,7 @@ const setup = async (options: {
   slots?: string[];
   loggedIn?: string[];
   baseUrl?: string;
+  openaiConfig?: Record<string, unknown>;
   settings?: Record<string, unknown>;
 }) => {
   const server = await startFakeOpenAI(options.reply);
@@ -34,6 +35,7 @@ const setup = async (options: {
     baseUrl: options.baseUrl ?? server.baseUrl,
     slots: options.slots ?? [PRIMARY, SECOND],
     loggedIn: options.loggedIn ?? [PRIMARY, SECOND],
+    openaiConfig: options.openaiConfig,
     settings: options.settings,
   });
   cleanups.push(server.close, workspace.cleanup);
@@ -44,6 +46,17 @@ const replyBySlot =
   (replies: Record<string, FakeReply>) =>
   ({ token }: { token: string }): FakeReply =>
     Object.entries(replies).find(([slot]) => tokenFor(slot) === token)?.[1] ?? "ok";
+
+// Replies in order per account; an account answers "ok" once its list runs out.
+const replySequence = (replies: Record<string, FakeReply[]>) => {
+  const counts = new Map<string, number>();
+  return ({ token }: { token: string }): FakeReply => {
+    const count = counts.get(token) ?? 0;
+    counts.set(token, count + 1);
+    const slot = Object.keys(replies).find((name) => tokenFor(name) === token);
+    return (slot ? replies[slot]![count] : undefined) ?? "ok";
+  };
+};
 
 const tokensSent = (server: FakeOpenAI) => server.requests.map(({ token }) => token);
 
@@ -116,6 +129,37 @@ describe("account-failover e2e", () => {
 
     expect(result.stdout).toContain(`Answered by ${tokenFor(SECOND)}`);
     expect(tokensSent(server)).toEqual([tokenFor(PRIMARY), tokenFor(PRIMARY), tokenFor(SECOND)]);
+    expectOnlyLocalRequests(workspace.networkRequests());
+  }, 60_000);
+
+  it("starts a new failover chain on the next prompt", async () => {
+    const { server, workspace } = await setup({
+      reply: replySequence({ [PRIMARY]: ["usage-limit"], [SECOND]: ["ok", "usage-limit"] }),
+    });
+
+    const result = await workspace.run({ prompts: ["hello", "again"] });
+
+    expect(result.code).toBe(0);
+    expect(tokensSent(server)).toEqual([
+      tokenFor(PRIMARY),
+      tokenFor(SECOND),
+      tokenFor(SECOND),
+      tokenFor(PRIMARY),
+    ]);
+    expectOnlyLocalRequests(workspace.networkRequests());
+  }, 60_000);
+
+  it("replaces an Authorization header built from the primary's credential", async () => {
+    const { server, workspace } = await setup({
+      reply: replyBySlot({ [PRIMARY]: "usage-limit" }),
+      openaiConfig: { authHeader: true },
+    });
+
+    const result = await workspace.run({ prompts: ["hello"] });
+
+    expect(result.stdout).toContain(`Answered by ${tokenFor(SECOND)}`);
+    expect(tokensSent(server)).toEqual([tokenFor(PRIMARY), tokenFor(SECOND)]);
+    expectOnlyLocalRequests(workspace.networkRequests());
   }, 60_000);
 
   it("never sends a paid API key when the primary has no ChatGPT login", async () => {
@@ -129,6 +173,16 @@ describe("account-failover e2e", () => {
     const switched = await workspace.run({ prompts: [`/account ${SECOND}`, "hello"], env });
     expect(switched.stdout).toContain(`Answered by ${tokenFor(SECOND)}`);
     expect(tokensSent(server)).toEqual([tokenFor(SECOND)]);
+    expectOnlyLocalRequests(workspace.networkRequests());
+  }, 60_000);
+
+  it("needs the primary to be signed in, even when another account is active", async () => {
+    const { server, workspace } = await setup({ reply: () => "ok", loggedIn: [SECOND] });
+
+    const result = await workspace.run({ prompts: [`/account ${SECOND}`, "hello"] });
+
+    expect(result.code).not.toBe(0);
+    expect(server.requests).toEqual([]);
   }, 60_000);
 
   it("fails closed when the slot list is invalid", async () => {
@@ -164,6 +218,24 @@ describe("account-failover e2e", () => {
         summary: expect.stringContaining(`Answered by ${tokenFor(SECOND)}`),
       }),
     );
+    expectOnlyLocalRequests(workspace.networkRequests());
+  }, 60_000);
+
+  it("compacts on an account selected with /account", async () => {
+    const { server, workspace } = await setup({
+      reply: () => "ok",
+      settings: { compaction: { keepRecentTokens: 0 } },
+    });
+
+    const result = await workspace.run({
+      prompts: [`/account ${SECOND}`, "hello", "/test-compact"],
+    });
+
+    expect(result.code).toBe(0);
+    expect(server.requests.map(({ token, body }) => [token, isSummary(body)])).toEqual([
+      [tokenFor(SECOND), false],
+      [tokenFor(SECOND), true],
+    ]);
     expectOnlyLocalRequests(workspace.networkRequests());
   }, 60_000);
 });

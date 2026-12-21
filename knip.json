@@ -4,7 +4,7 @@
     "extensions/account-failover": {
       "entry": [
         "tests/**/*.{unit,integration,e2e}.test.ts",
-        "tests/testing/{network-guard,compact-command}.ts"
+        "tests/testing/{network-guard,compact-command,status-entry}.ts"
       ],
       "project": ["src/**/*.ts", "tests/**/*.ts"]
     },

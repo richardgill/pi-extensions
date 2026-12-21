@@ -13,7 +13,8 @@ globalThis.fetch = (input, init) => {
   const log = process.env.PI_TEST_NETWORK_LOG;
   if (log) appendFileSync(log, `${JSON.stringify({ hostname, blocked })}\n`);
   if (blocked) return Promise.reject(new Error(`Network guard blocked ${hostname}`));
-  return realFetch(input, init);
+  // A redirect would leave loopback without passing through this wrapper again.
+  return realFetch(input, { ...init, redirect: "error" });
 };
 
 export default () => {};

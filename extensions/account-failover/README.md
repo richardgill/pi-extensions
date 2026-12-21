@@ -6,14 +6,15 @@ Requests always use Pi's `openai` provider; the extension only chooses which acc
 
 ## Config
 
-`~/.pi/agent/extension-config/account-failover.jsonc`:
+`~/.pi/agent/extension-config/account-failover.jsonc` (the folder is `PI_EXTENSION_CONFIG_DIR`):
 
 ```jsonc
 { "slots": ["openai", "openai-account-2"] }
 ```
 
-- The first slot is the primary; the order is the failover order.
-- Slots are `openai` or `openai-account-N`. All must be ChatGPT subscriptions.
+- `openai` is always the first slot (the primary); the order is the failover order.
+- Other slots are `openai-account-N`. All must be ChatGPT subscriptions.
+- `openai` must stay signed in: Pi checks its login before every request, even when another account is active.
 - If the config is missing or invalid, failover is disabled and Pi shows a warning at startup.
 
 ## Usage
@@ -29,5 +30,5 @@ Requests always use Pi's `openai` provider; the extension only chooses which acc
 - Fails over only on usage-limit or rate-limit errors, after Pi's own retries. It never fails over on cancellation, context overflow, or other errors.
 - Tries each account at most once per failover chain. When every account has been tried, it stops.
 - Accounts without a ChatGPT login are skipped.
-- Never uses API keys, including `OPENAI_API_KEY`: `openai` requests fail unless the active account has a ChatGPT login.
-- The active account is kept in memory for the Pi process.
+- Never uses API keys, including `OPENAI_API_KEY`: `openai` chat requests fail unless the active account has a ChatGPT login. Other extensions that call OpenAI with their own credentials are not covered.
+- The active account is kept in memory per session; `/new`, `/resume`, `/fork` and `/reload` start on the primary again.

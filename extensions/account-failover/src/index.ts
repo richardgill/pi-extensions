@@ -1,20 +1,36 @@
-import { lazyStream, type AssistantMessage, type ProviderHeaders } from "@earendil-works/pi-ai";
+import {
+  lazyStream,
+  type Api,
+  type AssistantMessage,
+  type Model,
+  type ProviderHeaders,
+} from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
   compact,
+  getLatestCompactionEntry,
   SettingsManager,
   type AgentBeforeSettleEvent,
+  type CompactionResult,
   type ExtensionAPI,
   type ExtensionContext,
   type ModelRegistry,
   type SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
 
-import { BASE_PROVIDER, loadConfig, nextSlots, quotaReason, slotLoginProvider } from "./slots";
+import {
+  BASE_PROVIDER,
+  loadConfig,
+  nextSlots,
+  quotaReason,
+  restoreFileOps,
+  slotLoginProvider,
+  withoutAuthorization,
+} from "./slots";
 
 type State = {
   slots: string[];
-  // The slot whose ChatGPT login `openai` requests use. In memory, per process.
+  // The slot whose ChatGPT login `openai` requests use. In memory, per session runtime.
   active: string;
   tried: Set<string>;
   registry?: ModelRegistry;
@@ -23,14 +39,12 @@ type State = {
 export default (pi: ExtensionAPI) => {
   const config = loadConfig();
   const base = builtinProviders().find((provider) => provider.id === BASE_PROVIDER);
-  if ("error" in config || !base) {
-    const reason = "error" in config ? config.error : `no built-in ${BASE_PROVIDER} provider`;
-    let warned = false;
-    pi.on("session_start", (_event, ctx) => {
-      if (warned) return;
-      warned = true;
-      ctx.ui.notify(`Account failover disabled: ${reason}`, "warning");
-    });
+  if ("error" in config || !base?.auth.oauth) {
+    const reason =
+      "error" in config ? config.error : `no built-in ${BASE_PROVIDER} ChatGPT sign-in`;
+    pi.on("session_start", (_event, ctx) =>
+      ctx.ui.notify(`Account failover disabled: ${reason}`, "warning"),
+    );
     return;
   }
 
@@ -45,7 +59,7 @@ export default (pi: ExtensionAPI) => {
       lazyStream(
         model,
         async () =>
-          base.streamSimple(model, context, {
+          base.streamSimple({ ...model, headers: withoutAuthorization(model.headers) }, context, {
             ...options,
             ...(await activeAuth(state, options?.headers)),
           }),
@@ -74,9 +88,13 @@ export default (pi: ExtensionAPI) => {
 // Never an API key: even base `openai` must have a stored ChatGPT login.
 const activeAuth = async (state: State, headers: ProviderHeaders | undefined) => {
   const result = await state.registry?.getProviderAuth(state.active);
-  if (result?.source !== "OAuth")
+  if (result?.source !== "OAuth") {
     throw new Error(`Account failover: ${state.active} has no ChatGPT login`);
-  return { apiKey: result.auth.apiKey, headers: { ...headers, ...result.auth.headers } };
+  }
+  return {
+    apiKey: result.auth.apiKey,
+    headers: { ...withoutAuthorization(headers), ...result.auth.headers },
+  };
 };
 
 const isSignedIn = async (registry: ModelRegistry, slot: string) => {
@@ -91,7 +109,8 @@ const showActive = (ctx: ExtensionContext, state: State) =>
   );
 
 const failOver = async (state: State, event: AgentBeforeSettleEvent, ctx: ExtensionContext) => {
-  const failed = event.context.contextEntries.at(-1);
+  // Metadata entries (e.g. other extensions' status) project no messages; skip them.
+  const failed = event.context.contextEntries.filter((entry) => entry.messages.length > 0).at(-1);
   const message = failed?.messages.at(-1);
   if (event.outcome !== "error" || !failed || !isQuotaError(message)) return;
 
@@ -146,36 +165,32 @@ const compactWithFailover = async ({ pi, state, event, ctx }: CompactInput) => {
   const model = ctx.model;
   if (model?.provider !== BASE_PROVIDER) return;
 
+  restoreFileOps(
+    event.preparation.fileOps,
+    getLatestCompactionEntry(event.branchEntries) ?? undefined,
+  );
   const first = state.active;
-  const retry = SettingsManager.inMemory(pi.getSettings()).getRetrySettings();
   for (const slot of [first, ...nextSlots(state.slots, first, new Set())]) {
     if (slot === first || (await isSignedIn(ctx.modelRegistry, slot))) {
       state.active = slot;
-      try {
-        const compaction = await compact(
-          event.preparation,
-          model,
-          undefined,
-          undefined,
-          event.customInstructions,
-          event.signal,
-          pi.getThinkingLevel(),
-          (...request) => ctx.modelRegistry.streamSimple(...request),
-          undefined,
-          retry,
-        );
-        showActive(ctx, state);
-        if (slot !== first)
-          ctx.ui.notify(`Account failover: ${first} -> ${slot} (compaction)`, "warning");
-        return { compaction };
-      } catch (error) {
+      const { compaction, error } = await summarize({ pi, event, ctx, model });
+      // Pi discards a cancelled summary, so keep the original account.
+      if (event.signal.aborted) {
         state.active = first;
-        if (event.signal.aborted) return { cancel: true };
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        if (!quotaReason(errorMessage)) {
-          ctx.ui.notify(errorMessage, "error");
-          return { cancel: true };
+        return { cancel: true };
+      }
+      if (compaction) {
+        showActive(ctx, state);
+        if (slot !== first) {
+          ctx.ui.notify(`Account failover: ${first} -> ${slot} (compaction)`, "warning");
         }
+        return { compaction };
+      }
+
+      state.active = first;
+      if (!quotaReason(error)) {
+        ctx.ui.notify(`Account failover: compaction failed: ${error}`, "error");
+        return { cancel: true };
       }
     }
   }
@@ -184,8 +199,37 @@ const compactWithFailover = async ({ pi, state, event, ctx }: CompactInput) => {
   return { cancel: true };
 };
 
+type SummarizeInput = Omit<CompactInput, "state"> & { model: Model<Api> };
+
+// Pi's own summary, sent through the registry so the `openai` wrapper attaches the active login.
+const summarize = ({
+  pi,
+  event,
+  ctx,
+  model,
+}: SummarizeInput): Promise<{ compaction?: CompactionResult; error?: string }> =>
+  compact(
+    event.preparation,
+    model,
+    undefined,
+    undefined,
+    event.customInstructions,
+    event.signal,
+    pi.getThinkingLevel(),
+    (...request) => ctx.modelRegistry.streamSimple(...request),
+    undefined,
+    SettingsManager.inMemory(pi.getSettings()).getRetrySettings(),
+  ).then(
+    (compaction) => ({ compaction }),
+    (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+  );
+
 const switchAccountCommand = async (state: State, slot: string, ctx: ExtensionContext) => {
   if (!slot) return ctx.ui.notify(`Account: ${state.active}`, "info");
+  // A switch mid-request would blame the wrong account for its errors.
+  if (!ctx.isIdle()) {
+    return ctx.ui.notify("Wait for Pi to finish before switching accounts", "error");
+  }
   if (!state.slots.includes(slot)) {
     return ctx.ui.notify(`Unknown account ${slot}; slots: ${state.slots.join(", ")}`, "error");
   }

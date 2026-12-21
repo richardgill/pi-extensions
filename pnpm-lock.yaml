@@ -65,9 +65,6 @@ importers:
 
   extensions/background-bash:
     dependencies:
-      '@earendil-works/pi-ai':
-        specifier: '*'
-        version: 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.3.6))(@smithy/signature-v4@5.7.6)(google-auth-library@10.6.2)(undici@8.12.4)(ws@8.23.4)(zod@4.3.6)
       '@earendil-works/pi-coding-agent':
         specifier: '*'
         version: 1.10.0(@modelcontextprotocol/sdk@1.32.2(zod@4.3.6))(@smithy/signature-v4@5.7.6)(google-auth-library@10.6.2)(ws@8.23.4)(zod@4.3.6)

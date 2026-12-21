@@ -17,6 +17,7 @@ const extensions = [
   // The guard must load first so it wraps fetch before anything else can use it.
   path.join(testingDir, "network-guard.ts"),
   path.join(testingDir, "compact-command.ts"),
+  path.join(testingDir, "status-entry.ts"),
   path.resolve(testingDir, "../../src/index.ts"),
 ];
 const FAR_FUTURE = Date.now() + 10 * 365 * 24 * 60 * 60 * 1000;
@@ -28,6 +29,8 @@ type WorkspaceOptions = {
   baseUrl: string;
   slots: string[];
   loggedIn: string[];
+  // Extra models.json settings for the `openai` provider.
+  openaiConfig?: Record<string, unknown>;
   settings?: Record<string, unknown>;
 };
 
@@ -54,7 +57,13 @@ const isolatedEnv = (): NodeJS.ProcessEnv =>
     Object.entries(process.env).filter(([name]) => !/API_KEY|TOKEN|SECRET/i.test(name)),
   );
 
-export const createWorkspace = ({ baseUrl, slots, loggedIn, settings }: WorkspaceOptions) => {
+export const createWorkspace = ({
+  baseUrl,
+  slots,
+  loggedIn,
+  openaiConfig,
+  settings,
+}: WorkspaceOptions) => {
   const root = mkdtempSync(path.join(tmpdir(), "pi-account-failover-e2e-"));
   const agentDir = path.join(root, "agent");
   const projectDir = path.join(root, "project");
@@ -63,7 +72,9 @@ export const createWorkspace = ({ baseUrl, slots, loggedIn, settings }: Workspac
   mkdirSync(projectDir, { recursive: true });
 
   writeJson(path.join(agentDir, "account-failover.jsonc"), { slots });
-  writeJson(path.join(agentDir, "models.json"), { providers: { openai: { baseUrl } } });
+  writeJson(path.join(agentDir, "models.json"), {
+    providers: { openai: { baseUrl, ...openaiConfig } },
+  });
   writeJson(
     path.join(agentDir, "auth.json"),
     Object.fromEntries(loggedIn.map((slot) => [slot, fakeCredential(slot)])),
@@ -130,7 +141,7 @@ const runPi = ({ cwd, args, env }: RunPiOptions): Promise<RunResult> => {
     const timeout = setTimeout(() => {
       child.kill("SIGKILL");
       reject(new Error("pi timed out"));
-    }, 60_000);
+    }, 45_000);
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));

@@ -3,9 +3,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { Provider } from "@earendil-works/pi-ai";
+import type { CompactionEntry } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { configSchema, loadConfig, nextSlots, quotaReason, slotLoginProvider } from "../src/slots";
+import {
+  configSchema,
+  loadConfig,
+  nextSlots,
+  quotaReason,
+  restoreFileOps,
+  slotLoginProvider,
+  withoutAuthorization,
+} from "../src/slots";
 
 const testCases = it;
 
@@ -43,6 +52,13 @@ const quotaCases = [
     message: "500 error, request id req_4291",
     reason: undefined,
   },
+  {
+    label: "429 as a request id suffix",
+    message: "500 error, request id req_429",
+    reason: undefined,
+  },
+  { label: "quota service outage", message: "500 quota service unavailable", reason: undefined },
+  { label: "quota parameter", message: "400 invalid parameter quota", reason: undefined },
   { label: "missing message", message: undefined, reason: undefined },
 ];
 
@@ -75,6 +91,11 @@ const configCases = [
   { label: "empty list", config: { slots: [] }, valid: false },
   { label: "duplicate slots", config: { slots: ["openai", "openai"] }, valid: false },
   { label: "non-OpenAI provider", config: { slots: ["openai", "anthropic"] }, valid: false },
+  {
+    label: "primary other than openai",
+    config: { slots: ["openai-account-2", "openai"] },
+    valid: false,
+  },
   { label: "unknown fields", config: { slots: ["openai"], discover: true }, valid: false },
 ];
 
@@ -133,5 +154,36 @@ describe("slotLoginProvider", () => {
     });
     expect(provider.auth.apiKey).toBeUndefined();
     expect(provider.getModels()).toEqual([]);
+  });
+});
+
+describe("withoutAuthorization", () => {
+  it("drops Authorization in any case and keeps other headers", () => {
+    const headers = { authorization: "Bearer a", AUTHORIZATION: "Bearer b", "x-trace": "1" };
+
+    expect(withoutAuthorization(headers)).toEqual({ "x-trace": "1" });
+  });
+});
+
+describe("restoreFileOps", () => {
+  const details = { readFiles: ["a.ts"], modifiedFiles: ["b.ts"] };
+  const restoreCases = [
+    { label: "extension-made compaction", previous: { fromHook: true, details }, restored: true },
+    { label: "Pi-made compaction", previous: { fromHook: false, details }, restored: false },
+    { label: "no compaction", previous: undefined, restored: false },
+  ];
+
+  testCases.each(restoreCases)("$label", ({ previous, restored }) => {
+    const fileOps = {
+      read: new Set<string>(),
+      written: new Set<string>(),
+      edited: new Set<string>(),
+    };
+
+    restoreFileOps(fileOps, previous as CompactionEntry | undefined);
+
+    expect({ read: [...fileOps.read], edited: [...fileOps.edited] }).toEqual(
+      restored ? { read: ["a.ts"], edited: ["b.ts"] } : { read: [], edited: [] },
+    );
   });
 });
