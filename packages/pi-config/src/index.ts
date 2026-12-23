@@ -3,6 +3,12 @@ import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { z } from "zod";
+import {
+  checkTemplate,
+  renderTemplate,
+  type TemplateOptions,
+  type TemplateValue,
+} from "./template";
 
 type LoadConfigOptions<Schema extends z.ZodType> = {
   folder?: string;
@@ -13,18 +19,46 @@ type LoadConfigOptions<Schema extends z.ZodType> = {
 
 type TemplateMissingBehavior = "keep" | "throw";
 
-type TemplateStringOptions = {
-  variables: string[];
+type LoadTimeTemplateOptions = {
+  variables: readonly string[];
   missing?: TemplateMissingBehavior;
+  runtimeVariables?: never;
+  schema?: never;
 };
 
-type RenderConfigTemplateOptions = TemplateStringOptions & {
-  fieldPath?: string;
+type RuntimeTemplateOptions = {
+  runtimeVariables: readonly string[];
+  missing?: TemplateMissingBehavior;
+  schema?: z.ZodType<string, string>;
+  variables?: never;
+};
+
+type TemplateFieldOptions = {
+  variables: string[];
+  missing?: TemplateMissingBehavior;
+  runtime: boolean;
 };
 
 type TemplateMetadata = {
-  piConfigTemplate?: TemplateStringOptions;
+  piConfigTemplate?: TemplateFieldOptions;
 };
+
+type TemplateValues = Readonly<Record<string, TemplateValue | undefined>>;
+
+export type RuntimeTemplate<Variable extends string> = ((
+  values: Readonly<Record<Variable, TemplateValue | undefined>>,
+) => string) & { template: string };
+
+type RuntimeTemplateSchema<Variable extends string> = z.ZodPipe<
+  z.ZodString,
+  z.ZodTransform<RuntimeTemplate<Variable>, string>
+>;
+
+type TemplatedStringSchema<Options> = Options extends {
+  runtimeVariables: readonly (infer Variable extends string)[];
+}
+  ? RuntimeTemplateSchema<Variable>
+  : z.ZodString;
 
 export const loadConfigOrDefault = <Schema extends z.ZodType>({
   folder = getDefaultConfigFolder(),
@@ -39,27 +73,64 @@ export const loadConfigOrDefault = <Schema extends z.ZodType>({
 
 const getDefaultConfigFolder = (): string => process.env.PI_EXTENSION_CONFIG_DIR ?? getAgentDir();
 
-export const templatedString = (options: TemplateStringOptions): z.ZodString =>
-  z.string().meta({
-    piConfigTemplate: { ...options, variables: [...options.variables] },
-  });
+// `variables` are filled from other config fields on load; `runtimeVariables` make the field a function.
+export const templatedString = <
+  const Options extends LoadTimeTemplateOptions | RuntimeTemplateOptions,
+>(
+  options: Options,
+): TemplatedStringSchema<Options> => {
+  const runtime = Boolean(options.runtimeVariables);
+  const variables = [...(options.runtimeVariables ?? options.variables ?? [])];
+  const schema = options.runtimeVariables ? runtimeTemplateSchema(options) : z.string();
+  const piConfigTemplate: TemplateFieldOptions = { variables, missing: options.missing, runtime };
+  return schema.meta({ piConfigTemplate }) as TemplatedStringSchema<Options>;
+};
 
-const renderConfigTemplate = (
-  template: string,
-  values: Record<string, unknown>,
-  options: RenderConfigTemplateOptions,
-): string => {
-  assertTemplateIsWellFormed(template, options.fieldPath ?? "template");
-  return template.replace(/{{\s*([^{}]*?)\s*}}/g, (match, variable: string) =>
-    renderTemplateVariable(match, variable.trim(), values, options),
-  );
+const runtimeTemplateSchema = (options: RuntimeTemplateOptions) => {
+  const baseSchema = options.schema ?? z.string();
+  const templateOptions: TemplateOptions = {
+    variables: options.runtimeVariables,
+    missing: options.missing,
+  };
+
+  return z.string().transform((text, ctx) => {
+    const { template, errors } = parseTemplateText(text, baseSchema, templateOptions);
+    // Aborting issues keep checks on enclosing arrays or objects from seeing an unparsed template.
+    errors.forEach((message) => ctx.addIssue({ code: "custom", message, continue: false }));
+    if (errors.length > 0) return z.NEVER;
+
+    return Object.assign(
+      (values: TemplateValues) => renderTemplate(template, values, templateOptions),
+      { template },
+    );
+  });
+};
+
+const parseTemplateText = (
+  text: string,
+  baseSchema: z.ZodType<string, string>,
+  options: TemplateOptions,
+): { template: string; errors: string[] } => {
+  const base = baseSchema.safeParse(text);
+  if (!base.success)
+    return { template: text, errors: base.error.issues.map((issue) => issue.message) };
+
+  try {
+    checkTemplate(base.data, options);
+    return { template: base.data, errors: [] };
+  } catch (error) {
+    return {
+      template: base.data,
+      errors: [error instanceof Error ? error.message : String(error)],
+    };
+  }
 };
 
 const renderSchemaTemplates = <Value>(schema: z.ZodType, value: Value): Value =>
   renderSchemaValue(schema, value, value, "config") as Value;
 
 const applySchemaDefaults = (schema: z.ZodType, value: unknown): unknown => {
-  if (schema instanceof z.ZodDefault) {
+  if (schema instanceof z.ZodDefault || schema instanceof z.ZodPrefault) {
     const defaultValue = value === undefined ? schema.def.defaultValue : value;
     return applySchemaDefaults(schema.def.innerType as z.ZodType, defaultValue);
   }
@@ -143,8 +214,11 @@ const renderSchemaValue = (
 
   if (templateOptions) {
     if (typeof value !== "string") return value;
-    return renderConfigTemplate(value, valuesRecord(rootValue), { ...templateOptions, fieldPath });
+    return renderTemplateField(value, rootValue, { ...templateOptions, fieldPath });
   }
+
+  const innerSchema = getInnerSchema(schema);
+  if (innerSchema) return renderSchemaValue(innerSchema, value, rootValue, fieldPath);
 
   if (isZodObject(schema) && isRecord(value))
     return renderObjectSchema(schema, value, rootValue, fieldPath);
@@ -155,6 +229,21 @@ const renderSchemaValue = (
   if (isZodUnion(schema)) return renderUnionSchema(schema, value, rootValue, fieldPath);
 
   return value;
+};
+
+// Runtime templates are only checked here, so the error names the config field.
+const renderTemplateField = (
+  template: string,
+  rootValue: unknown,
+  options: TemplateFieldOptions & { fieldPath: string },
+): string => {
+  if (options.runtime) {
+    checkTemplate(template, options);
+    return template;
+  }
+
+  // Config values are unchecked here; renderTemplate rejects unsupported value types.
+  return renderTemplate(template, valuesRecord(rootValue) as TemplateValues, options);
 };
 
 const renderObjectSchema = (
@@ -222,6 +311,7 @@ const schemaMatchesValue = (schema: z.ZodType, value: unknown): boolean => {
   const innerSchema = getInnerSchema(schema);
   if (innerSchema) return schemaMatchesValue(innerSchema, value);
 
+  if (schema instanceof z.ZodPipe) return schemaMatchesValue(schema.def.in as z.ZodType, value);
   if (schema instanceof z.ZodString) return typeof value === "string";
   if (schema instanceof z.ZodNumber) return typeof value === "number";
   if (schema instanceof z.ZodBoolean) return typeof value === "boolean";
@@ -241,7 +331,7 @@ const literalValues = (schema: z.ZodLiteral): unknown[] => {
 const getObjectFieldSchema = (schema: z.ZodObject, key: string): z.ZodType =>
   (schema.shape[key] as z.ZodType | undefined) ?? z.unknown();
 
-const getTemplateOptions = (schema: z.ZodType): TemplateStringOptions | undefined => {
+const getTemplateOptions = (schema: z.ZodType): TemplateFieldOptions | undefined => {
   const metadata = schema.meta() as TemplateMetadata | undefined;
   if (metadata?.piConfigTemplate) return metadata.piConfigTemplate;
 
@@ -263,76 +353,6 @@ const isZodArray = (schema: z.ZodType): schema is z.ZodArray => schema instanceo
 const isZodUnion = (schema: z.ZodType): schema is z.ZodUnion => schema instanceof z.ZodUnion;
 
 const valuesRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
-
-const renderTemplateVariable = (
-  match: string,
-  variable: string,
-  values: Record<string, unknown>,
-  options: RenderConfigTemplateOptions,
-): string => {
-  assertTemplateVariableIsAllowed(variable, options);
-
-  if (!Object.hasOwn(values, variable) || values[variable] === undefined) {
-    return handleMissingTemplateVariable(match, variable, options);
-  }
-
-  return stringifyTemplateValue(variable, values[variable], options.fieldPath ?? "template");
-};
-
-const assertTemplateIsWellFormed = (template: string, fieldPath: string): void => {
-  let index = 0;
-
-  for (;;) {
-    const openIndex = template.indexOf("{{", index);
-    const closeIndex = template.indexOf("}}", index);
-
-    if (closeIndex !== -1 && (openIndex === -1 || closeIndex < openIndex)) {
-      throw new Error(`${fieldPath} has unopened template close "}}"`);
-    }
-
-    if (openIndex === -1) return;
-
-    const endIndex = template.indexOf("}}", openIndex + 2);
-    if (endIndex === -1) throw new Error(`${fieldPath} has unclosed template open "{{"`);
-
-    assertTemplateBody(template.slice(openIndex + 2, endIndex), fieldPath);
-    index = endIndex + 2;
-  }
-};
-
-const assertTemplateBody = (body: string, fieldPath: string): void => {
-  if (!body.trim()) throw new Error(`${fieldPath} has an empty template variable`);
-  if (/[{}]/.test(body)) throw new Error(`${fieldPath} has a malformed template variable`);
-};
-
-const assertTemplateVariableIsAllowed = (
-  variable: string,
-  options: RenderConfigTemplateOptions,
-): void => {
-  if (options.variables.includes(variable)) return;
-
-  throw new Error(
-    `${options.fieldPath ?? "template"} uses unknown template variable "${variable}". Allowed: ${options.variables.join(", ")}`,
-  );
-};
-
-const handleMissingTemplateVariable = (
-  match: string,
-  variable: string,
-  options: RenderConfigTemplateOptions,
-): string => {
-  if ((options.missing ?? "throw") === "keep") return match;
-
-  throw new Error(
-    `${options.fieldPath ?? "template"} uses missing template variable "${variable}"`,
-  );
-};
-
-const stringifyTemplateValue = (variable: string, value: unknown, fieldPath: string): string => {
-  if (["string", "number", "boolean"].includes(typeof value)) return String(value);
-
-  throw new Error(`${fieldPath} uses unsupported template value "${variable}"`);
-};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Object.prototype.toString.call(value) === "[object Object]";

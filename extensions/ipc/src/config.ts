@@ -1,4 +1,5 @@
 import { templatedString } from "@richardgill/pi-config";
+import { templateVariables } from "@richardgill/pi-config/template";
 import { z } from "zod";
 
 export const DEFAULT_IPC_CONFIG = {
@@ -8,9 +9,9 @@ export const DEFAULT_IPC_CONFIG = {
 };
 
 const InspectionArgumentSchema = templatedString({
-  variables: ["childSessionId"],
-  missing: "keep",
-}).min(1);
+  runtimeVariables: ["childSessionId"],
+  schema: z.string().min(1),
+});
 
 export const IpcConfigSchema = z
   .object({
@@ -19,17 +20,12 @@ export const IpcConfigSchema = z
       .min(1)
       .refine(
         (command) =>
-          command.reduce(
-            (count, argument) => count + argument.split("{{childSessionId}}").length - 1,
-            0,
-          ) === 1 &&
-          command.every((argument) => {
-            const untemplated = argument.replaceAll("{{childSessionId}}", "");
-            return !untemplated.includes("{{") && !untemplated.includes("}}");
-          }),
-        "must contain exactly one {{childSessionId}} placeholder and no other templates",
+          command
+            .flatMap((argument) => templateVariables(argument.template))
+            .filter((variable) => variable === "childSessionId").length === 1,
+        "must contain exactly one {{childSessionId}} placeholder",
       )
-      .default(() => [...DEFAULT_IPC_CONFIG.inspectionCommand]),
+      .prefault(() => [...DEFAULT_IPC_CONFIG.inspectionCommand]),
     inspectionTimeoutMs: z
       .number()
       .int()

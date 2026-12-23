@@ -1,4 +1,4 @@
 import { loadBackgroundBashConfig } from "./config";
-import { backgroundBash } from "./extension";
+import { backgroundBashWithConfig } from "./extension";
 
-export default backgroundBash(loadBackgroundBashConfig());
+export default backgroundBashWithConfig(loadBackgroundBashConfig());

@@ -64,8 +64,10 @@ const projectSessionName = (gitRoot: string): string => {
   return `${slug}-${hash}`;
 };
 
-export const backgroundSessionName = (gitRoot: string, template: string): string =>
-  template.replace(/{{\s*gitRootSessionName\s*}}/g, projectSessionName(gitRoot));
+export const backgroundSessionName = (
+  gitRoot: string,
+  template: ResolvedOptions["gitRootTmuxSessionNameTemplate"],
+): string => template({ gitRootSessionName: projectSessionName(gitRoot) });
 
 export const calcTmuxSessionName = (gitRoot: string, options: ResolvedOptions): string =>
   options.tmuxSessionScope === "global"

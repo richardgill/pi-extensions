@@ -20,11 +20,14 @@ const templateVariables = [
   "defaultTimeoutSeconds",
   "defaultTimeoutAction",
   "maxTimeoutSeconds",
-];
+] as const;
 
 const nonEmptyStringSchema = z.string().trim().min(1);
 const positiveIntegerSchema = z.number().int().positive();
-const promptTemplateSchema = templatedString({ variables: templateVariables }).trim().min(1);
+const promptTemplateSchema = templatedString({
+  runtimeVariables: templateVariables,
+  schema: nonEmptyStringSchema,
+});
 const promptSnippetSchema = z.union([promptTemplateSchema, z.literal(false)]);
 
 const timeoutOrderIsValid = (config: {
@@ -45,16 +48,16 @@ const buildOptionsSchema = () =>
       preserveOutputFiles: z.boolean().default(true),
       bashToolName: nonEmptyStringSchema.default("bash"),
       processToolName: nonEmptyStringSchema.default("bash_process"),
-      bashToolDescription: promptTemplateSchema.default(DEFAULT_BASH_DESCRIPTION),
-      processToolDescription: promptTemplateSchema.default(DEFAULT_PROCESS_DESCRIPTION),
+      bashToolDescription: promptTemplateSchema.prefault(DEFAULT_BASH_DESCRIPTION),
+      processToolDescription: promptTemplateSchema.prefault(DEFAULT_PROCESS_DESCRIPTION),
       systemPrompt: z.boolean().default(true),
-      bashSystemPromptSnippet: promptSnippetSchema.default(
+      bashSystemPromptSnippet: promptSnippetSchema.prefault(
         "Execute bash commands with automatic background handoff",
       ),
-      processSystemPromptSnippet: promptSnippetSchema.default(
+      processSystemPromptSnippet: promptSnippetSchema.prefault(
         "Inspect and control background bash processes",
       ),
-      systemPromptGuidelines: z.array(promptTemplateSchema).default(() => [...DEFAULT_GUIDELINES]),
+      systemPromptGuidelines: z.array(promptTemplateSchema).prefault(() => [...DEFAULT_GUIDELINES]),
     })
     .refine(timeoutOrderIsValid, {
       message: "defaultTimeoutSeconds must be less than or equal to maxTimeoutSeconds",
@@ -64,36 +67,33 @@ export const BackgroundBashOptionsSchema = buildOptionsSchema();
 export const BackgroundBashConfigSchema = buildOptionsSchema();
 
 export type BackgroundBashOptions = z.input<typeof BackgroundBashOptionsSchema>;
-export type ResolvedOptions = z.infer<typeof BackgroundBashOptionsSchema>;
+type ParsedOptions = z.infer<typeof BackgroundBashOptionsSchema>;
+export type ResolvedOptions = ReturnType<typeof resolveParsedOptions>;
 
-const renderTemplate = (template: string, options: ResolvedOptions): string => {
+type PromptTemplate = ParsedOptions["bashToolDescription"];
+type PromptValues = Parameters<PromptTemplate>[0];
+
+const renderSnippet = (snippet: PromptTemplate | false, values: PromptValues): string | false =>
+  snippet === false ? false : snippet(values);
+
+const resolveParsedOptions = (options: ParsedOptions) => {
   const values = {
     bashToolName: options.bashToolName,
     processToolName: options.processToolName,
-    defaultTimeoutSeconds: String(options.defaultTimeoutSeconds),
+    defaultTimeoutSeconds: options.defaultTimeoutSeconds,
     defaultTimeoutAction: options.defaultTimeoutAction,
-    maxTimeoutSeconds: String(options.maxTimeoutSeconds),
+    maxTimeoutSeconds: options.maxTimeoutSeconds,
   };
 
-  return Object.entries(values).reduce(
-    (text, [name, value]) => text.replace(new RegExp(`{{\\s*${name}\\s*}}`, "g"), value),
-    template,
-  );
+  return {
+    ...options,
+    bashToolDescription: options.bashToolDescription(values),
+    processToolDescription: options.processToolDescription(values),
+    bashSystemPromptSnippet: renderSnippet(options.bashSystemPromptSnippet, values),
+    processSystemPromptSnippet: renderSnippet(options.processSystemPromptSnippet, values),
+    systemPromptGuidelines: options.systemPromptGuidelines.map((guideline) => guideline(values)),
+  };
 };
-
-const renderSnippet = (value: string | false, options: ResolvedOptions): string | false =>
-  value === false ? false : renderTemplate(value, options);
-
-const resolveParsedOptions = (options: ResolvedOptions): ResolvedOptions => ({
-  ...options,
-  bashToolDescription: renderTemplate(options.bashToolDescription, options),
-  processToolDescription: renderTemplate(options.processToolDescription, options),
-  bashSystemPromptSnippet: renderSnippet(options.bashSystemPromptSnippet, options),
-  processSystemPromptSnippet: renderSnippet(options.processSystemPromptSnippet, options),
-  systemPromptGuidelines: options.systemPromptGuidelines.map((guideline) =>
-    renderTemplate(guideline, options),
-  ),
-});
 
 export const resolveOptions = (input: BackgroundBashOptions = {}): ResolvedOptions =>
   resolveParsedOptions(BackgroundBashOptionsSchema.parse(input));
@@ -101,7 +101,7 @@ export const resolveOptions = (input: BackgroundBashOptions = {}): ResolvedOptio
 export const DEFAULT_OPTIONS = resolveOptions();
 
 export const loadBackgroundBashConfig = (): ResolvedOptions =>
-  resolveOptions(
+  resolveParsedOptions(
     loadConfigOrDefault({
       filename: "background-bash.jsonc",
       schema: BackgroundBashConfigSchema,

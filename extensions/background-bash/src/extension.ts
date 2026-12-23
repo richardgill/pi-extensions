@@ -1,5 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { BACKGROUND_BASH_STATUS_KEY, resolveOptions, type BackgroundBashOptions } from "./config";
+import {
+  BACKGROUND_BASH_STATUS_KEY,
+  resolveOptions,
+  type BackgroundBashOptions,
+  type ResolvedOptions,
+} from "./config";
 import { resolvePiBashSettings } from "./pi-settings";
 import { registerProcCommand } from "./proc-command";
 import { ProcessManager } from "./process-manager";
@@ -17,9 +22,11 @@ export {
 const formatBackgroundProcessStatus = (count: number): string | undefined =>
   count > 0 ? `${count} background proc${count === 1 ? "" : "s"}` : undefined;
 
-export const backgroundBash = (input: BackgroundBashOptions = {}) => {
-  const options = resolveOptions(input);
+export const backgroundBash = (input: BackgroundBashOptions = {}) =>
+  backgroundBashWithConfig(resolveOptions(input));
 
+// Resolved options already hold rendered prompts, which must not be parsed as templates again.
+export const backgroundBashWithConfig = (options: ResolvedOptions) => {
   return (pi: ExtensionAPI): void => {
     let statusContext: ExtensionContext | undefined;
     const manager = new ProcessManager(options, (count) => {

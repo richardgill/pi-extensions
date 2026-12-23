@@ -12,7 +12,8 @@
   ],
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./template": "./src/template.ts"
   },
   "dependencies": {
     "jsonc-parser": "3.3.1",

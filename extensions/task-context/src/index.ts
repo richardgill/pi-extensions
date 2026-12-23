@@ -1,4 +1,4 @@
-import { loadConfigOrDefault, templatedString } from "@richardgill/pi-config";
+import { loadConfigOrDefault } from "@richardgill/pi-config";
 import { DEFAULT_OPTIONS, taskContext } from "@richardgill/pi-task-context";
 import { z } from "zod";
 
@@ -24,9 +24,8 @@ const ConfigSchema = z.object({
     .default(DEFAULT_OPTIONS.model),
   customCommands: z.array(CustomCommandSchema).default(() => [...DEFAULT_OPTIONS.customCommands]),
   jsonShape: z.string().default(DEFAULT_OPTIONS.jsonShape),
-  updaterPrompt: templatedString({
-    variables: ["jsonShape", "updateInstructions"],
-  }).default(DEFAULT_OPTIONS.updaterPrompt),
+  // Kept as text: taskContext parses it into a template function.
+  updaterPrompt: z.string().default(DEFAULT_OPTIONS.updaterPrompt),
   updateInstructions: z.string().default(DEFAULT_OPTIONS.updateInstructions),
   assistantTextMaxChars: z.number().int().positive().default(DEFAULT_OPTIONS.assistantTextMaxChars),
   toolResultContentMaxChars: z

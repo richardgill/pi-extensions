@@ -11,6 +11,7 @@ import type {
   ExtensionContext,
   TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
+import { templatedString, type RuntimeTemplate } from "@richardgill/pi-config";
 import {
   collectFileEventsForTurnFromSessionFile,
   type FileLineEvent,
@@ -47,9 +48,13 @@ export type TaskContextOptions = {
   maxFileEvents?: number;
 };
 
-type ResolvedOptions = Required<Omit<TaskContextOptions, "model" | "currentOutputPath">> & {
+type DefaultOptions = Required<Omit<TaskContextOptions, "model" | "currentOutputPath">> & {
   currentOutputPath?: string | false;
   model: Required<TaskContextModelOptions>;
+};
+
+type ResolvedOptions = Omit<DefaultOptions, "updaterPrompt"> & {
+  updaterPrompt: RuntimeTemplate<"jsonShape" | "updateInstructions">;
 };
 
 type NovelCommand = {
@@ -168,7 +173,7 @@ const DEFAULT_UPDATER_PROMPT = [
   "{{updateInstructions}}",
 ].join("\n");
 
-export const DEFAULT_OPTIONS: ResolvedOptions = {
+export const DEFAULT_OPTIONS: DefaultOptions = {
   outputPath: "./overlay/task-context.jsonl",
   currentOutputPath: undefined,
   maxSnapshots: 20,
@@ -266,7 +271,9 @@ const TaskContextOptionsSchema = z.object({
     .array(z.custom<TaskContextCommandOptions>())
     .default(() => [...DEFAULT_OPTIONS.customCommands]),
   jsonShape: z.string().default(DEFAULT_OPTIONS.jsonShape),
-  updaterPrompt: z.string().default(DEFAULT_OPTIONS.updaterPrompt),
+  updaterPrompt: templatedString({
+    runtimeVariables: ["jsonShape", "updateInstructions"],
+  }).prefault(DEFAULT_OPTIONS.updaterPrompt),
   updateInstructions: z.string().default(DEFAULT_OPTIONS.updateInstructions),
   assistantTextMaxChars: z.number().int().positive().default(DEFAULT_OPTIONS.assistantTextMaxChars),
   toolResultContentMaxChars: z
@@ -717,17 +724,12 @@ export const buildTaskContextMarkdown = async ({
   ].join("\n");
 };
 
-const renderUpdaterPromptTemplate = (
-  template: string,
-  values: Pick<ResolvedOptions, "jsonShape" | "updateInstructions">,
-): string =>
-  template.replace(/{{\s*(jsonShape|updateInstructions)\s*}}/g, (_match, key: string) =>
-    key === "jsonShape" ? values.jsonShape : values.updateInstructions,
-  );
-
 export const buildUpdaterSystemPrompt = (
   options: Pick<ResolvedOptions, "updaterPrompt" | "jsonShape" | "updateInstructions">,
-): string => renderUpdaterPromptTemplate(options.updaterPrompt, options).trim();
+): string =>
+  options
+    .updaterPrompt({ jsonShape: options.jsonShape, updateInstructions: options.updateInstructions })
+    .trim();
 
 const parseModelOutput = (value: string): unknown => {
   const trimmed = value.trim();

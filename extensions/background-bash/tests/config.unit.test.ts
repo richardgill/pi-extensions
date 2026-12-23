@@ -40,7 +40,7 @@ describe("background bash config", () => {
     await createConfig({
       defaultTimeoutSeconds: 12,
       bashToolName: "shell",
-      processToolDescription: "Control {{bashToolName}} up to {{maxTimeoutSeconds}}s",
+      processToolDescription: "Control {{ bashToolName }} up to {{maxTimeoutSeconds}}s",
     });
 
     const config = loadBackgroundBashConfig();
