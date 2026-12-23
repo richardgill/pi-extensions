@@ -12,6 +12,11 @@ import type {
   TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import {
+  checkTemplate,
+  renderTemplate,
+  type TemplateOptions,
+} from "@richardgill/pi-config/template";
+import {
   collectFileEventsForTurnFromSessionFile,
   type FileLineEvent,
 } from "@richardgill/pi-file-collector";
@@ -168,6 +173,11 @@ const DEFAULT_UPDATER_PROMPT = [
   "{{updateInstructions}}",
 ].join("\n");
 
+const UPDATER_PROMPT_TEMPLATE: TemplateOptions = {
+  variables: ["jsonShape", "updateInstructions"],
+  fieldPath: "updaterPrompt",
+};
+
 export const DEFAULT_OPTIONS: ResolvedOptions = {
   outputPath: "./overlay/task-context.jsonl",
   currentOutputPath: undefined,
@@ -278,8 +288,11 @@ const TaskContextOptionsSchema = z.object({
   maxFileEvents: z.number().int().positive().default(DEFAULT_OPTIONS.maxFileEvents),
 });
 
-export const resolveOptions = (input: TaskContextOptions = {}): ResolvedOptions =>
-  TaskContextOptionsSchema.parse(input);
+export const resolveOptions = (input: TaskContextOptions = {}): ResolvedOptions => {
+  const options = TaskContextOptionsSchema.parse(input);
+  checkTemplate(options.updaterPrompt, UPDATER_PROMPT_TEMPLATE);
+  return options;
+};
 
 const expandHome = (targetPath: string): string => {
   if (targetPath === "~") {
@@ -717,17 +730,14 @@ export const buildTaskContextMarkdown = async ({
   ].join("\n");
 };
 
-const renderUpdaterPromptTemplate = (
-  template: string,
-  values: Pick<ResolvedOptions, "jsonShape" | "updateInstructions">,
-): string =>
-  template.replace(/{{\s*(jsonShape|updateInstructions)\s*}}/g, (_match, key: string) =>
-    key === "jsonShape" ? values.jsonShape : values.updateInstructions,
-  );
-
 export const buildUpdaterSystemPrompt = (
   options: Pick<ResolvedOptions, "updaterPrompt" | "jsonShape" | "updateInstructions">,
-): string => renderUpdaterPromptTemplate(options.updaterPrompt, options).trim();
+): string =>
+  renderTemplate(
+    options.updaterPrompt,
+    { jsonShape: options.jsonShape, updateInstructions: options.updateInstructions },
+    UPDATER_PROMPT_TEMPLATE,
+  ).trim();
 
 const parseModelOutput = (value: string): unknown => {
   const trimmed = value.trim();

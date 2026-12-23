@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { z } from "zod";
+import { renderTemplate, type TemplateOptions } from "./template";
 
 type LoadConfigOptions<Schema extends z.ZodType> = {
   folder?: string;
@@ -11,16 +12,7 @@ type LoadConfigOptions<Schema extends z.ZodType> = {
   renderTemplates?: boolean;
 };
 
-type TemplateMissingBehavior = "keep" | "throw";
-
-type TemplateStringOptions = {
-  variables: string[];
-  missing?: TemplateMissingBehavior;
-};
-
-type RenderConfigTemplateOptions = TemplateStringOptions & {
-  fieldPath?: string;
-};
+type TemplateStringOptions = Omit<TemplateOptions, "fieldPath">;
 
 type TemplateMetadata = {
   piConfigTemplate?: TemplateStringOptions;
@@ -43,17 +35,6 @@ export const templatedString = (options: TemplateStringOptions): z.ZodString =>
   z.string().meta({
     piConfigTemplate: { ...options, variables: [...options.variables] },
   });
-
-const renderConfigTemplate = (
-  template: string,
-  values: Record<string, unknown>,
-  options: RenderConfigTemplateOptions,
-): string => {
-  assertTemplateIsWellFormed(template, options.fieldPath ?? "template");
-  return template.replace(/{{\s*([^{}]*?)\s*}}/g, (match, variable: string) =>
-    renderTemplateVariable(match, variable.trim(), values, options),
-  );
-};
 
 const renderSchemaTemplates = <Value>(schema: z.ZodType, value: Value): Value =>
   renderSchemaValue(schema, value, value, "config") as Value;
@@ -143,7 +124,9 @@ const renderSchemaValue = (
 
   if (templateOptions) {
     if (typeof value !== "string") return value;
-    return renderConfigTemplate(value, valuesRecord(rootValue), { ...templateOptions, fieldPath });
+    // Config values are unchecked here; renderTemplate rejects unsupported value types.
+    const values = valuesRecord(rootValue) as Parameters<typeof renderTemplate>[1];
+    return renderTemplate(value, values, { ...templateOptions, fieldPath });
   }
 
   if (isZodObject(schema) && isRecord(value))
@@ -263,76 +246,6 @@ const isZodArray = (schema: z.ZodType): schema is z.ZodArray => schema instanceo
 const isZodUnion = (schema: z.ZodType): schema is z.ZodUnion => schema instanceof z.ZodUnion;
 
 const valuesRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
-
-const renderTemplateVariable = (
-  match: string,
-  variable: string,
-  values: Record<string, unknown>,
-  options: RenderConfigTemplateOptions,
-): string => {
-  assertTemplateVariableIsAllowed(variable, options);
-
-  if (!Object.hasOwn(values, variable) || values[variable] === undefined) {
-    return handleMissingTemplateVariable(match, variable, options);
-  }
-
-  return stringifyTemplateValue(variable, values[variable], options.fieldPath ?? "template");
-};
-
-const assertTemplateIsWellFormed = (template: string, fieldPath: string): void => {
-  let index = 0;
-
-  for (;;) {
-    const openIndex = template.indexOf("{{", index);
-    const closeIndex = template.indexOf("}}", index);
-
-    if (closeIndex !== -1 && (openIndex === -1 || closeIndex < openIndex)) {
-      throw new Error(`${fieldPath} has unopened template close "}}"`);
-    }
-
-    if (openIndex === -1) return;
-
-    const endIndex = template.indexOf("}}", openIndex + 2);
-    if (endIndex === -1) throw new Error(`${fieldPath} has unclosed template open "{{"`);
-
-    assertTemplateBody(template.slice(openIndex + 2, endIndex), fieldPath);
-    index = endIndex + 2;
-  }
-};
-
-const assertTemplateBody = (body: string, fieldPath: string): void => {
-  if (!body.trim()) throw new Error(`${fieldPath} has an empty template variable`);
-  if (/[{}]/.test(body)) throw new Error(`${fieldPath} has a malformed template variable`);
-};
-
-const assertTemplateVariableIsAllowed = (
-  variable: string,
-  options: RenderConfigTemplateOptions,
-): void => {
-  if (options.variables.includes(variable)) return;
-
-  throw new Error(
-    `${options.fieldPath ?? "template"} uses unknown template variable "${variable}". Allowed: ${options.variables.join(", ")}`,
-  );
-};
-
-const handleMissingTemplateVariable = (
-  match: string,
-  variable: string,
-  options: RenderConfigTemplateOptions,
-): string => {
-  if ((options.missing ?? "throw") === "keep") return match;
-
-  throw new Error(
-    `${options.fieldPath ?? "template"} uses missing template variable "${variable}"`,
-  );
-};
-
-const stringifyTemplateValue = (variable: string, value: unknown, fieldPath: string): string => {
-  if (["string", "number", "boolean"].includes(typeof value)) return String(value);
-
-  throw new Error(`${fieldPath} uses unsupported template value "${variable}"`);
-};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Object.prototype.toString.call(value) === "[object Object]";

@@ -357,6 +357,20 @@ describe("buildUpdaterSystemPrompt", () => {
     ).toBe('Shape:\n{"title":""}\nInstructions:\nKeep it short.');
   });
 
+  it("inserts values containing template braces verbatim", () => {
+    expect(
+      buildUpdaterSystemPrompt(
+        resolveOptions({ jsonShape: '{"a":{"b":""}}', updaterPrompt: "{{jsonShape}}" }),
+      ),
+    ).toBe('{"a":{"b":""}}');
+  });
+
+  it("rejects unknown updater prompt variables when options resolve", () => {
+    expect(() => resolveOptions({ updaterPrompt: "{{shape}}" })).toThrow(
+      'updaterPrompt uses unknown template variable "shape"',
+    );
+  });
+
   it("includes novelUserContext in the default JSON shape", () => {
     expect(buildUpdaterSystemPrompt(resolveOptions())).toContain("novelUserContext");
   });
