@@ -1,5 +1,11 @@
 # @richardgill/pi-config
 
+## 0.1.0
+
+### Minor Changes
+
+- [#90](https://github.com/richardgill/pi-extensions/pull/90) [`b700c8d`](https://github.com/richardgill/pi-extensions/commit/b700c8d7f4ee8ac6496c21379b3ca9bbbde68b29) Thanks [@richardgill](https://github.com/richardgill)! - Add `runtimeVariables` to `templatedString`: the field is checked on load and parsed into a typed render function. Add a pure `@richardgill/pi-config/template` export with `checkTemplate`, `renderTemplate` and `templateVariables`, usable without Pi or Node APIs.
+
 ## 0.0.9
 
 ### Patch Changes

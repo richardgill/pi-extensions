@@ -1,5 +1,16 @@
 # @richardgill/pi-tmux-bash
 
+## 0.1.0
+
+### Minor Changes
+
+- [#90](https://github.com/richardgill/pi-extensions/pull/90) [`b700c8d`](https://github.com/richardgill/pi-extensions/commit/b700c8d7f4ee8ac6496c21379b3ca9bbbde68b29) Thanks [@richardgill](https://github.com/richardgill)! - Template options are now parsed into render functions: `ResolvedOptions`, `DEFAULT_OPTIONS` and `loadTmuxBashConfig()` hold functions for `bashToolDescription`, `tmuxToolDescription`, the prompt snippets and guidelines, `tmuxWindowNameTemplate` and `gitRootTmuxSessionNameTemplate`. Pass loaded config to the new `tmuxBashWithConfig` instead of `tmuxBash`. Placeholders may now contain spaces, such as `{{ gitRootSessionName }}`.
+
+### Patch Changes
+
+- Updated dependencies [[`b700c8d`](https://github.com/richardgill/pi-extensions/commit/b700c8d7f4ee8ac6496c21379b3ca9bbbde68b29)]:
+  - @richardgill/pi-config@0.1.0
+
 ## 0.0.13
 
 ### Patch Changes

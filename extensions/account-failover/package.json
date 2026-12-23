@@ -1,6 +1,6 @@
 {
   "name": "@richardgill/pi-account-failover",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "keywords": [
     "pi-package"
