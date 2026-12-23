@@ -367,7 +367,7 @@ describe("buildUpdaterSystemPrompt", () => {
 
   it("rejects unknown updater prompt variables when options resolve", () => {
     expect(() => resolveOptions({ updaterPrompt: "{{shape}}" })).toThrow(
-      'updaterPrompt uses unknown template variable "shape"',
+      /unknown template variable \\"shape\\"/,
     );
   });
 

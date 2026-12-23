@@ -11,11 +11,7 @@ import type {
   ExtensionContext,
   TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
-import {
-  checkTemplate,
-  renderTemplate,
-  type TemplateOptions,
-} from "@richardgill/pi-config/template";
+import { templatedString, type RuntimeTemplate } from "@richardgill/pi-config";
 import {
   collectFileEventsForTurnFromSessionFile,
   type FileLineEvent,
@@ -52,9 +48,13 @@ export type TaskContextOptions = {
   maxFileEvents?: number;
 };
 
-type ResolvedOptions = Required<Omit<TaskContextOptions, "model" | "currentOutputPath">> & {
+type DefaultOptions = Required<Omit<TaskContextOptions, "model" | "currentOutputPath">> & {
   currentOutputPath?: string | false;
   model: Required<TaskContextModelOptions>;
+};
+
+type ResolvedOptions = Omit<DefaultOptions, "updaterPrompt"> & {
+  updaterPrompt: RuntimeTemplate<"jsonShape" | "updateInstructions">;
 };
 
 type NovelCommand = {
@@ -173,12 +173,7 @@ const DEFAULT_UPDATER_PROMPT = [
   "{{updateInstructions}}",
 ].join("\n");
 
-const UPDATER_PROMPT_TEMPLATE: TemplateOptions = {
-  variables: ["jsonShape", "updateInstructions"],
-  fieldPath: "updaterPrompt",
-};
-
-export const DEFAULT_OPTIONS: ResolvedOptions = {
+export const DEFAULT_OPTIONS: DefaultOptions = {
   outputPath: "./overlay/task-context.jsonl",
   currentOutputPath: undefined,
   maxSnapshots: 20,
@@ -276,7 +271,9 @@ const TaskContextOptionsSchema = z.object({
     .array(z.custom<TaskContextCommandOptions>())
     .default(() => [...DEFAULT_OPTIONS.customCommands]),
   jsonShape: z.string().default(DEFAULT_OPTIONS.jsonShape),
-  updaterPrompt: z.string().default(DEFAULT_OPTIONS.updaterPrompt),
+  updaterPrompt: templatedString({
+    runtimeVariables: ["jsonShape", "updateInstructions"],
+  }).prefault(DEFAULT_OPTIONS.updaterPrompt),
   updateInstructions: z.string().default(DEFAULT_OPTIONS.updateInstructions),
   assistantTextMaxChars: z.number().int().positive().default(DEFAULT_OPTIONS.assistantTextMaxChars),
   toolResultContentMaxChars: z
@@ -288,11 +285,8 @@ const TaskContextOptionsSchema = z.object({
   maxFileEvents: z.number().int().positive().default(DEFAULT_OPTIONS.maxFileEvents),
 });
 
-export const resolveOptions = (input: TaskContextOptions = {}): ResolvedOptions => {
-  const options = TaskContextOptionsSchema.parse(input);
-  checkTemplate(options.updaterPrompt, UPDATER_PROMPT_TEMPLATE);
-  return options;
-};
+export const resolveOptions = (input: TaskContextOptions = {}): ResolvedOptions =>
+  TaskContextOptionsSchema.parse(input);
 
 const expandHome = (targetPath: string): string => {
   if (targetPath === "~") {
@@ -733,11 +727,9 @@ export const buildTaskContextMarkdown = async ({
 export const buildUpdaterSystemPrompt = (
   options: Pick<ResolvedOptions, "updaterPrompt" | "jsonShape" | "updateInstructions">,
 ): string =>
-  renderTemplate(
-    options.updaterPrompt,
-    { jsonShape: options.jsonShape, updateInstructions: options.updateInstructions },
-    UPDATER_PROMPT_TEMPLATE,
-  ).trim();
+  options
+    .updaterPrompt({ jsonShape: options.jsonShape, updateInstructions: options.updateInstructions })
+    .trim();
 
 const parseModelOutput = (value: string): unknown => {
   const trimmed = value.trim();

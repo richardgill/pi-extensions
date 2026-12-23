@@ -24,7 +24,7 @@ const ConfigSchema = z.object({
     .default(DEFAULT_OPTIONS.model),
   customCommands: z.array(CustomCommandSchema).default(() => [...DEFAULT_OPTIONS.customCommands]),
   jsonShape: z.string().default(DEFAULT_OPTIONS.jsonShape),
-  // Rendered by taskContext, which validates it on load: rendering here too would re-parse inserted values.
+  // Kept as text: taskContext parses it into a template function.
   updaterPrompt: z.string().default(DEFAULT_OPTIONS.updaterPrompt),
   updateInstructions: z.string().default(DEFAULT_OPTIONS.updateInstructions),
   assistantTextMaxChars: z.number().int().positive().default(DEFAULT_OPTIONS.assistantTextMaxChars),

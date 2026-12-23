@@ -1,29 +1,22 @@
 import { tmuxWindowAttachCommand } from "./tmux-utils";
 import type { ResolvedOptions } from "./config";
 
-const replaceTemplateVariable = (template: string, variable: string, value: string): string =>
-  template.replace(new RegExp(`{{\\s*${variable}\\s*}}`, "g"), value);
+type PromptTemplate = ResolvedOptions["bashToolDescription"];
 
-export const renderPromptTemplate = (template: string, options: ResolvedOptions): string => {
-  const variables = {
+export const renderPromptTemplate = (template: PromptTemplate, options: ResolvedOptions): string =>
+  template({
     attachCommand: tmuxWindowAttachCommand("@123", process.env, options.tmuxBinary),
-    bashContextLines: String(options.bashContextLines),
+    bashContextLines: options.bashContextLines,
     bashToolName: options.bashToolName,
     defaultTimeoutAction: options.defaultTimeoutAction,
-    defaultTimeoutSeconds: String(options.defaultTimeoutSeconds),
-    maxOutputKb: String(options.maxOutputBytes / 1024),
-    maxTimeoutSeconds: String(options.maxTimeoutSeconds),
+    defaultTimeoutSeconds: options.defaultTimeoutSeconds,
+    maxOutputKb: options.maxOutputBytes / 1024,
+    maxTimeoutSeconds: options.maxTimeoutSeconds,
     tmuxToolName: options.tmuxToolName,
-  };
-
-  return Object.entries(variables).reduce(
-    (text, [variable, value]) => replaceTemplateVariable(text, variable, value),
-    template,
-  );
-};
+  });
 
 export const resolveSystemPromptToolSnippet = (
-  snippet: string | false,
+  snippet: PromptTemplate | false,
   options: ResolvedOptions,
 ): string | undefined => {
   if (!options.systemPrompt || snippet === false) return undefined;

@@ -372,16 +372,39 @@ describe("user message size limits", () => {
 
 describe("ipc configuration", () => {
   it("uses the documented defaults", () => {
-    expect(IpcConfigSchema.parse({})).toEqual(DEFAULT_IPC_CONFIG);
+    const config = IpcConfigSchema.parse({});
+
+    expect({
+      ...config,
+      inspectionCommand: config.inspectionCommand.map((argument) => argument.template),
+    }).toEqual(DEFAULT_IPC_CONFIG);
+  });
+
+  it("accepts a spaced placeholder", () => {
+    const config = IpcConfigSchema.parse({ inspectionCommand: ["pi-jq", "{{ childSessionId }}"] });
+
+    expect(config.inspectionCommand.map((argument) => argument({ childSessionId: "s1" }))).toEqual([
+      "pi-jq",
+      "s1",
+    ]);
   });
 
   testCases.each([
     [[], "no placeholder"],
     [["pi-jq", "{{childSessionId}}", "{{childSessionId}}"], "two placeholders"],
+    [
+      ["pi-jq", "{{childSessionId}}", "{{ childSessionId }}"],
+      "two differently spaced placeholders",
+    ],
     [["pi-jq", "{{sessionId}}"], "an unknown placeholder"],
+    [["pi-jq", "{{childSessionId}}", "{{other}}"], "an extra unknown placeholder"],
+    [["pi-jq", "{{childSessionId"], "a malformed placeholder"],
+    [["pi-jq", "{{childSessionId}}", ""], "an empty argument"],
     [["pi-jq", "{{childSessionId}}"], "a timeout above the bound", 60_001],
   ])("rejects %s", (inspectionCommand, _name, inspectionTimeoutMs?: number) => {
-    expect(() => IpcConfigSchema.parse({ inspectionCommand, inspectionTimeoutMs })).toThrow();
+    expect(IpcConfigSchema.safeParse({ inspectionCommand, inspectionTimeoutMs }).success).toBe(
+      false,
+    );
   });
 });
 
@@ -821,7 +844,7 @@ describe("pi-jq output", () => {
     const sessionId = randomUUID();
     const output = Array.from({ length: 2001 }, (_, index) => `line-${index}`).join("\n");
 
-    const truncated = truncatePiJqOutput(output, sessionId, DEFAULT_IPC_CONFIG);
+    const truncated = truncatePiJqOutput(output, sessionId, IpcConfigSchema.parse({}));
 
     expect(truncated.startsWith("line-1\n")).toBe(true);
     expect(truncated).toContain("showing last 2000 of 2001 lines");
@@ -832,7 +855,11 @@ describe("pi-jq output", () => {
 
   it("keeps at most 50KB of output", () => {
     const sessionId = randomUUID();
-    const truncated = truncatePiJqOutput("x".repeat(60 * 1024), sessionId, DEFAULT_IPC_CONFIG);
+    const truncated = truncatePiJqOutput(
+      "x".repeat(60 * 1024),
+      sessionId,
+      IpcConfigSchema.parse({}),
+    );
     const [output = ""] = truncated.split("\n\n[Output truncated:");
 
     expect(Buffer.byteLength(output)).toBe(50 * 1024);

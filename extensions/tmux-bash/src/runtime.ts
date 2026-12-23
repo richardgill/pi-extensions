@@ -142,26 +142,18 @@ const commandLabel = (cmd: string, name: string | undefined, options: ResolvedOp
   return firstWord?.split("/").pop() || "shell";
 };
 
-const replaceTmuxWindowNameVariable = (template: string, variable: string, value: string): string =>
-  template.replace(new RegExp(`{{\\s*${variable}\\s*}}`, "g"), value);
-
 const tmuxWindowNameForCommand = (
   cmd: string,
   name: string | undefined,
   options: ResolvedOptions,
-): string => {
-  const displayCommand = displayCommandForCommand(cmd, options.displayCommandStartMarker);
-  return Object.entries({
-    command: displayCommand,
-    name: name ?? "",
-    nameOrCommand: commandLabel(cmd, name, options),
-  })
-    .reduce(
-      (text, [variable, value]) => replaceTmuxWindowNameVariable(text, variable, value),
-      options.tmuxWindowNameTemplate,
-    )
+): string =>
+  options
+    .tmuxWindowNameTemplate({
+      command: displayCommandForCommand(cmd, options.displayCommandStartMarker),
+      name: name ?? "",
+      nameOrCommand: commandLabel(cmd, name, options),
+    })
     .slice(0, options.maxTmuxWindowNameLength);
-};
 
 // Parse from the right so tmux session names can contain dots.
 const parseExitCodeFilename = (filename: string): CommandRunInfo | null => {

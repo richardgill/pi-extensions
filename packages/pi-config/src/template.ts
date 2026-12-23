@@ -6,21 +6,25 @@ export type TemplateOptions = {
   fieldPath?: string;
 };
 
-type TemplateValue = string | number | boolean | undefined;
+export type TemplateValue = string | number | boolean;
 
 const TEMPLATE_VARIABLE_PATTERN = /{{\s*([^{}]*?)\s*}}/g;
 
 export const checkTemplate = (template: string, options: TemplateOptions): void => {
   assertTemplateIsWellFormed(template, getFieldPath(options));
 
-  for (const [, variable] of template.matchAll(TEMPLATE_VARIABLE_PATTERN)) {
-    assertTemplateVariableIsAllowed(variable!.trim(), options);
+  for (const variable of templateVariables(template)) {
+    assertTemplateVariableIsAllowed(variable, options);
   }
 };
 
+// Every {{variable}} use in order, repeats included; assumes a well-formed template.
+export const templateVariables = (template: string): string[] =>
+  [...template.matchAll(TEMPLATE_VARIABLE_PATTERN)].map(([, variable]) => variable!.trim());
+
 export const renderTemplate = (
   template: string,
-  values: Readonly<Record<string, TemplateValue>>,
+  values: Readonly<Record<string, TemplateValue | undefined>>,
   options: TemplateOptions,
 ): string => {
   checkTemplate(template, options);
@@ -32,7 +36,7 @@ export const renderTemplate = (
 const renderTemplateVariable = (
   match: string,
   variable: string,
-  values: Readonly<Record<string, TemplateValue>>,
+  values: Readonly<Record<string, TemplateValue | undefined>>,
   options: TemplateOptions,
 ): string => {
   if (!Object.hasOwn(values, variable) || values[variable] === undefined) {

@@ -16,7 +16,7 @@ type DelegateNotificationDetails = DelegateSettledEnvelope & {
 };
 
 const inspectionCommand = (config: IpcConfig, sessionId: string): string[] =>
-  config.inspectionCommand.map((argument) => argument.replaceAll("{{childSessionId}}", sessionId));
+  config.inspectionCommand.map((argument) => argument({ childSessionId: sessionId }));
 
 const inspectionCommandLabel = (config: IpcConfig, sessionId: string): string =>
   inspectionCommand(config, sessionId)

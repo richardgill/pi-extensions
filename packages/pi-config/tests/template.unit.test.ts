@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { checkTemplate, renderTemplate, type TemplateOptions } from "../src/template";
+import {
+  checkTemplate,
+  renderTemplate,
+  templateVariables,
+  type TemplateOptions,
+} from "../src/template";
 
 const options: TemplateOptions = { variables: ["name", "count", "flag"], fieldPath: "prompt" };
 
@@ -86,5 +91,15 @@ describe("checkTemplate", () => {
     expect(() => checkTemplate("{{other}}", { variables: [] })).toThrow(
       'template uses unknown template variable "other"',
     );
+  });
+});
+
+describe("templateVariables", () => {
+  testCases.each([
+    { label: "no variables", template: "plain", expected: [] },
+    { label: "trimmed names in order", template: "{{ b }} {{a}}", expected: ["b", "a"] },
+    { label: "repeats", template: "{{a}}{{ a }}", expected: ["a", "a"] },
+  ])("lists $label", ({ template, expected }) => {
+    expect(templateVariables(template)).toEqual(expected);
   });
 });

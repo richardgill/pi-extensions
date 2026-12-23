@@ -48,12 +48,14 @@ export {
 
 export const RECEIPT_TYPE = "pi-ipc.delegate-settled-receipt";
 
-export type IpcOptions = IpcConfigInput & {
+type IpcRuntimeOptions = {
   env?: NodeJS.ProcessEnv;
   runtimeDir?: string;
   ackTimeoutMs?: number;
   retryDelaysMs?: readonly number[];
 };
+
+export type IpcOptions = IpcConfigInput & IpcRuntimeOptions;
 
 // Saved notifications include inspection output, so match by ID instead of using the socket parser.
 const notificationKey = (details: unknown) => {
@@ -163,15 +165,24 @@ const injectNotification = async (
 };
 
 export const ipc = (pi: ExtensionAPI, options: IpcOptions = {}): void => {
-  pi.registerMessageRenderer<DelegateNotificationDetails>(MESSAGE_TYPE, notificationRenderer);
-  pi.registerMessageRenderer(NOTE_TYPE, noteRenderer);
-
   const { inspectionCommand, inspectionTimeoutMs, supervisionPrompt } = options;
   const config = IpcConfigSchema.parse({
     inspectionCommand,
     inspectionTimeoutMs,
     supervisionPrompt,
   });
+  ipcWithConfig(pi, config, options);
+};
+
+// Parsed config holds template functions, so it cannot be parsed again as input.
+export const ipcWithConfig = (
+  pi: ExtensionAPI,
+  config: IpcConfig,
+  options: IpcRuntimeOptions = {},
+): void => {
+  pi.registerMessageRenderer<DelegateNotificationDetails>(MESSAGE_TYPE, notificationRenderer);
+  pi.registerMessageRenderer(NOTE_TYPE, noteRenderer);
+
   const env = options.env ?? process.env;
   const isChild = env[CHILD_ENV] === "1";
   const parentSessionId = isChild ? env[PARENT_SESSION_ENV] : undefined;

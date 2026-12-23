@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect } from "vitest";
+import { templatedString } from "@richardgill/pi-config";
 import { DEFAULT_OPTIONS } from "../../src/config";
 import type { BashInput } from "../../src/tool-call-schemas";
 import { backgroundSessionName } from "../../src/tmux-utils";
@@ -52,13 +53,15 @@ export const expectPiSuccess = (result: RunPiResult): void => {
 const configString = (value: unknown, fallback: string): string =>
   typeof value === "string" ? value : fallback;
 
+const gitRootSessionNameTemplate = templatedString({ runtimeVariables: ["gitRootSessionName"] });
+
 const tmuxSessionNameForWorkspace = (workspace: PiTestWorkspace): string => {
   if (workspace.tmuxBashConfig.tmuxSessionScope === "git-root") {
     const template = configString(
       workspace.tmuxBashConfig.gitRootTmuxSessionNameTemplate,
-      DEFAULT_OPTIONS.gitRootTmuxSessionNameTemplate,
+      DEFAULT_OPTIONS.gitRootTmuxSessionNameTemplate.template,
     );
-    return backgroundSessionName(workspace.projectDir, template);
+    return backgroundSessionName(workspace.projectDir, gitRootSessionNameTemplate.parse(template));
   }
 
   return configString(

@@ -57,23 +57,45 @@ prompt: templatedString({
 
 Template variables must be declared on the field, exist in the loaded config, and resolve to a string, number, or boolean.
 
-## Rendering templates directly
+## Runtime templates
 
-`@richardgill/pi-config/template` renders the same `{{name}}` templates without loading a config file. It has no Node or Pi imports, so it can be bundled anywhere.
+Some values only exist at runtime, such as a session's messages. Declare them as `runtimeVariables`: the field is checked on load and parsed into a function you call with those values.
 
 ```ts
-import { checkTemplate, renderTemplate, type TemplateOptions } from "@richardgill/pi-config/template";
+const schema = z.object({
+  maxChars: z.number().default(40),
+  prompt: templatedString({
+    runtimeVariables: ["maxChars", "messages"],
+    schema: z.string().trim().min(1), // optional checks on the template text
+  }).prefault("Title in at most {{maxChars}} chars:\n{{messages}}"),
+});
 
-const titlePrompt: TemplateOptions = {
-  variables: ["maxChars", "messages"],
-  fieldPath: "prompt",
-};
+const config = loadConfigOrDefault({ filename: "session-titles.jsonc", schema }); // reads the file once
 
-// At config load: throws on malformed braces or unknown variables.
-checkTemplate(config.prompt, titlePrompt);
+config.prompt({ maxChars: config.maxChars, messages: "fix the login page" }); // keys are typed
+config.prompt.template; // "Title in at most {{maxChars}} chars:\n{{messages}}"
+```
 
-// Later, with runtime values.
-const prompt = renderTemplate(config.prompt, { maxChars: 40, messages: "fix the login page" }, titlePrompt);
+A field takes either `variables` (filled from config fields on load) or `runtimeVariables`, not both: pass config values when calling. Use `.prefault(...)` for a default: it is template text, while `.default(...)` would expect the parsed function.
+
+## Rendering templates directly
+
+`@richardgill/pi-config/template` checks and renders the same `{{name}}` templates without Zod or a config file. It has no Node or Pi imports, so it can be bundled anywhere.
+
+```ts
+import {
+  checkTemplate,
+  renderTemplate,
+  templateVariables,
+  type TemplateOptions,
+} from "@richardgill/pi-config/template";
+
+const template = "Title in at most {{maxChars}} chars:\n{{ messages }}";
+const options: TemplateOptions = { variables: ["maxChars", "messages"], fieldPath: "prompt" };
+
+checkTemplate(template, options); // throws on malformed braces or unknown variables
+renderTemplate(template, { maxChars: 40, messages: "fix the login page" }, options);
+templateVariables(template); // ["maxChars", "messages"]
 ```
 
 Values may be strings, numbers, or booleans. A variable that is absent or `undefined` throws, unless `missing: "keep"` leaves its `{{...}}` in place. `fieldPath` prefixes error messages (default `template`). Values are inserted verbatim, so braces inside them are never parsed.
@@ -81,5 +103,5 @@ Values may be strings, numbers, or booleans. A variable that is absent or `undef
 ## API
 
 - `loadConfigOrDefault(...)`
-- `templatedString(...)`
-- `checkTemplate(...)`, `renderTemplate(...)` from `@richardgill/pi-config/template`
+- `templatedString(...)`, `RuntimeTemplate<Variable>`
+- `checkTemplate(...)`, `renderTemplate(...)`, `templateVariables(...)` from `@richardgill/pi-config/template`

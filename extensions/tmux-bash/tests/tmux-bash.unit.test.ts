@@ -18,7 +18,7 @@ import {
   renderBashResultText,
 } from "../src/render";
 import { formatEnvironmentExportsForBash } from "../src/runtime";
-import { tmuxWindowAttachCommand } from "../src/tmux-utils";
+import { backgroundSessionName, tmuxWindowAttachCommand } from "../src/tmux-utils";
 
 type FormatOutputCase = {
   name: string;
@@ -176,23 +176,39 @@ describe("tmux-bash unit", () => {
         maxOutputBytes: 456,
       });
 
-      expect(result.gitRootTmuxSessionNameTemplate).toBe("git-{{gitRootSessionName}}");
+      expect(result.gitRootTmuxSessionNameTemplate.template).toBe("git-{{gitRootSessionName}}");
       expect(result.tmuxSessionScope).toBe("git-root");
       expect(result.globalTmuxSessionName).toBe("global-bg");
       expect(result.tmuxWindowScope).toBe("all");
       expect(result.bashToolName).toBe("shell");
       expect(result.tmuxToolName).toBe("mux");
-      expect(result.bashToolDescription).toBe(
+      expect(result.bashToolDescription.template).toBe(
         "Run {{bashToolName}}: {{bashContextLines}}/{{maxOutputKb}}",
       );
-      expect(result.tmuxToolDescription).toBe("Inspect {{tmuxToolName}}");
+      expect(result.tmuxToolDescription.template).toBe("Inspect {{tmuxToolName}}");
       expect(result.tmuxBinary).toBe("/opt/bin/tmux");
       expect(result.tmuxEnvExportDenylist).toEqual(["CUSTOM"]);
       expect(result.foregroundBashUpdateIntervalMs).toBe(100);
       expect(result.bashContextLines).toBe(123);
-      expect(result.tmuxWindowNameTemplate).toBe("bg-{{nameOrCommand}}");
+      expect(result.tmuxWindowNameTemplate.template).toBe("bg-{{nameOrCommand}}");
       expect(result.maxTmuxWindowNameLength).toBe(42);
       expect(result.maxOutputBytes).toBe(456);
+    });
+
+    it("accepts a spaced git root session placeholder", () => {
+      const result = resolveOptions({
+        gitRootTmuxSessionNameTemplate: "x-{{ gitRootSessionName }}",
+      });
+
+      expect(backgroundSessionName("/repo/app", result.gitRootTmuxSessionNameTemplate)).toMatch(
+        /^x-app-[0-9a-f]{8}$/,
+      );
+    });
+
+    it("rejects a git root session template without its placeholder", () => {
+      expect(() => resolveOptions({ gitRootTmuxSessionNameTemplate: "fixed" })).toThrow(
+        "gitRootTmuxSessionNameTemplate must include",
+      );
     });
   });
 

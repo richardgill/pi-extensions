@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { templatedString } from "@richardgill/pi-config";
 import { DEFAULT_OPTIONS } from "../src/config";
 import { formatDurationSeconds } from "../src/render";
 import {
@@ -620,7 +621,12 @@ describe("tmux-bash e2e", () => {
 
     expectPiSuccess(result);
     expect(workspace.tmuxSession()).toBe(
-      backgroundSessionName(workspace.projectDir, "custom-{{gitRootSessionName}}"),
+      backgroundSessionName(
+        workspace.projectDir,
+        templatedString({ runtimeVariables: ["gitRootSessionName"] }).parse(
+          "custom-{{gitRootSessionName}}",
+        ),
+      ),
     );
     expect(windowTitles(workspace)).toContain("custom-git-root");
   }, 20_000);

@@ -1,5 +1,6 @@
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@earendil-works/pi-coding-agent";
 import { loadConfigOrDefault, templatedString } from "@richardgill/pi-config";
+import { templateVariables } from "@richardgill/pi-config/template";
 import { z } from "zod";
 
 export const BACKGROUND_BASH_STATUS_KEY = "backgroundBashTmuxCommands";
@@ -45,7 +46,7 @@ const promptTemplateVariables = [
   "maxOutputKb",
   "maxTimeoutSeconds",
   "tmuxToolName",
-];
+] as const;
 
 const timeoutOrderIsValid = (config: {
   defaultTimeoutSeconds?: number;
@@ -59,30 +60,29 @@ const nonEmptyStringSchema = z.string().trim().min(1);
 const positiveIntegerSchema = z.number().int().positive();
 
 const gitRootTmuxSessionNameTemplateSchema = templatedString({
-  variables: ["gitRootSessionName"],
-  missing: "keep",
-}).refine(
-  (template) => template.includes("{{gitRootSessionName}}"),
-  'gitRootTmuxSessionNameTemplate must include "{{gitRootSessionName}}" as the git root session placeholder',
-);
+  runtimeVariables: ["gitRootSessionName"],
+  schema: z
+    .string()
+    .refine(
+      (template) => templateVariables(template).includes("gitRootSessionName"),
+      'gitRootTmuxSessionNameTemplate must include "{{gitRootSessionName}}" as the git root session placeholder',
+    ),
+});
 const promptTemplateSchema = templatedString({
-  variables: promptTemplateVariables,
-  missing: "keep",
-})
-  .trim()
-  .min(1);
+  runtimeVariables: promptTemplateVariables,
+  schema: z.string().trim().min(1),
+});
 const promptToolEntrySchema = z.union([promptTemplateSchema, z.literal(false)]);
 const promptGuidelinesSchema = z.array(promptTemplateSchema);
 const tmuxActionSchema = z.enum(TMUX_ACTIONS);
 const tmuxWindowNameTemplateSchema = templatedString({
-  variables: ["command", "name", "nameOrCommand"],
-  missing: "keep",
+  runtimeVariables: ["command", "name", "nameOrCommand"],
 });
 
 const buildTmuxBashOptionsSchema = () =>
   z
     .object({
-      gitRootTmuxSessionNameTemplate: gitRootTmuxSessionNameTemplateSchema.default(
+      gitRootTmuxSessionNameTemplate: gitRootTmuxSessionNameTemplateSchema.prefault(
         "{{gitRootSessionName}}-bg",
       ),
       tmuxSessionScope: z.enum(["git-root", "global"]).default("global"),
@@ -94,8 +94,8 @@ const buildTmuxBashOptionsSchema = () =>
         .array(tmuxActionSchema)
         .default(() => [...DEFAULT_TMUX_ENABLED_ACTIONS]),
       bashPollIntervalEnabled: z.boolean().default(false),
-      bashToolDescription: promptTemplateSchema.default(DEFAULT_BASH_TOOL_DESCRIPTION),
-      tmuxToolDescription: promptTemplateSchema.default(DEFAULT_TMUX_TOOL_DESCRIPTION),
+      bashToolDescription: promptTemplateSchema.prefault(DEFAULT_BASH_TOOL_DESCRIPTION),
+      tmuxToolDescription: promptTemplateSchema.prefault(DEFAULT_TMUX_TOOL_DESCRIPTION),
       tmuxBinary: nonEmptyStringSchema.default("tmux"),
       tmuxEnvExportDenylist: z
         .array(nonEmptyStringSchema)
@@ -117,7 +117,7 @@ const buildTmuxBashOptionsSchema = () =>
       peekCompactDisplayLines: positiveIntegerSchema.default(5),
       peekTruncatedCompactDisplayLines: positiveIntegerSchema.default(2),
       peekExpandedDisplayLines: positiveIntegerSchema.default(DEFAULT_PEEK_EXPANDED_DISPLAY_LINES),
-      tmuxWindowNameTemplate: tmuxWindowNameTemplateSchema.default("{{nameOrCommand}}"),
+      tmuxWindowNameTemplate: tmuxWindowNameTemplateSchema.prefault("{{nameOrCommand}}"),
       maxTmuxWindowNameLength: positiveIntegerSchema.default(30),
       autoCloseWindowsOnCompletion: z.boolean().default(true),
       alwaysShowOutputFilePath: z.boolean().default(false),
@@ -132,9 +132,9 @@ const buildTmuxBashOptionsSchema = () =>
       displayCommandStartMarker: z.string().default("# SHIM_END"),
       maxOutputBytes: positiveIntegerSchema.default(DEFAULT_MAX_BYTES),
       systemPrompt: z.boolean().default(true),
-      bashSystemPromptSnippet: promptToolEntrySchema.default(DEFAULT_BASH_SYSTEM_PROMPT_SNIPPET),
-      tmuxSystemPromptSnippet: promptToolEntrySchema.default(DEFAULT_TMUX_SYSTEM_PROMPT_SNIPPET),
-      systemPromptGuidelines: promptGuidelinesSchema.default(() => [
+      bashSystemPromptSnippet: promptToolEntrySchema.prefault(DEFAULT_BASH_SYSTEM_PROMPT_SNIPPET),
+      tmuxSystemPromptSnippet: promptToolEntrySchema.prefault(DEFAULT_TMUX_SYSTEM_PROMPT_SNIPPET),
+      systemPromptGuidelines: promptGuidelinesSchema.prefault(() => [
         ...DEFAULT_SYSTEM_PROMPT_GUIDELINES,
       ]),
     })
@@ -178,9 +178,7 @@ export const resolveOptions = (input: TmuxBashOptions = {}): ResolvedOptions =>
 // Falls back to DEFAULT_OPTIONS for omitted config.
 // Use this when another extension wants to target the same tmux session/window scope.
 export const loadTmuxBashConfig = (): ResolvedOptions =>
-  resolveOptions(
-    loadConfigOrDefault({
-      filename: "tmux-bash.jsonc",
-      schema: TmuxBashConfigSchema,
-    }),
-  );
+  loadConfigOrDefault({
+    filename: "tmux-bash.jsonc",
+    schema: TmuxBashConfigSchema,
+  });

@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { loadConfigOrDefault, templatedString } from "../src/index";
 
+const testCases = it;
+
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 const originalExtensionConfigDir = process.env.PI_EXTENSION_CONFIG_DIR;
 
@@ -169,6 +171,115 @@ describe("templatedString", () => {
       value: "ok",
       prompts: ["ok"],
     });
+  });
+});
+
+describe("templatedString with runtimeVariables", () => {
+  const schema = z.object({
+    maxChars: z.number().default(40),
+    messages: z.string().optional(),
+    prompt: templatedString({ runtimeVariables: ["maxChars", "messages"] }).prefault(
+      "At most {{maxChars}}: {{ messages }}",
+    ),
+  });
+
+  const load = (content: string) => {
+    const folder = createTempDir();
+    writeConfig(folder, "runtime-template.json", content);
+    return loadConfigOrDefault({ folder, filename: "runtime-template.json", schema });
+  };
+
+  it("parses into a function rendered with runtime values only", () => {
+    const config = load('{ "maxChars": 30, "messages": "from config" }');
+
+    expect(config.prompt.template).toBe("At most {{maxChars}}: {{ messages }}");
+    expect(config.prompt({ maxChars: config.maxChars, messages: "hi" })).toBe("At most 30: hi");
+  });
+
+  it("inserts runtime values verbatim", () => {
+    expect(load("{}").prompt({ maxChars: 1, messages: '{"a":{"b":"{{maxChars}}"}}' })).toBe(
+      'At most 1: {"a":{"b":"{{maxChars}}"}}',
+    );
+  });
+
+  it("throws when a runtime value is missing", () => {
+    const prompt = templatedString({ runtimeVariables: ["name"] }).parse("hi {{name}}");
+
+    expect(() => prompt({ name: undefined })).toThrow(
+      'template uses missing template variable "name"',
+    );
+  });
+
+  it("keeps missing runtime values when configured", () => {
+    const prompt = templatedString({ runtimeVariables: ["name"], missing: "keep" }).parse(
+      "hi {{ name }}",
+    );
+
+    expect(prompt({ name: undefined })).toBe("hi {{ name }}");
+  });
+
+  testCases.each([
+    {
+      label: "unknown variables",
+      content: '{ "prompt": "{{other}}" }',
+      error: 'config.prompt uses unknown template variable "other"',
+    },
+    {
+      label: "malformed templates",
+      content: '{ "prompt": "{{messages}" }',
+      error: 'config.prompt has unclosed template open "{{"',
+    },
+  ])("rejects $label on load with the field path", ({ content, error }) => {
+    expect(() => load(content)).toThrow(error);
+  });
+
+  testCases.each([
+    {
+      label: "wrapped in prefault",
+      schema: z.object({
+        prompt: z
+          .union([templatedString({ runtimeVariables: ["a"] }), z.literal(false)])
+          .prefault("{{a}}"),
+      }),
+      content: '{ "prompt": "{{b}}" }',
+    },
+    {
+      label: "in a prefaulted array",
+      schema: z.object({
+        prompts: z.array(templatedString({ runtimeVariables: ["a"] })).prefault([]),
+      }),
+      content: '{ "prompts": ["{{b}}"] }',
+    },
+  ])("checks runtime templates on load when $label", ({ schema: wrappedSchema, content }) => {
+    const folder = createTempDir();
+    writeConfig(folder, "wrapped-template.json", content);
+
+    expect(() =>
+      loadConfigOrDefault({ folder, filename: "wrapped-template.json", schema: wrappedSchema }),
+    ).toThrow(/config\.prompts?(\.0)? uses unknown template variable "b"/);
+  });
+
+  testCases.each([
+    {
+      label: "an unknown variable",
+      value: "{{other}}",
+      error: 'unknown template variable "other"',
+    },
+    { label: "a base schema failure", value: "  ", error: "Too small" },
+  ])("aborts on $label so enclosing checks never see the text", ({ value, error }) => {
+    const listSchema = z
+      .array(templatedString({ runtimeVariables: ["a"], schema: z.string().trim().min(1) }))
+      .refine((templates) => templates.every((template) => template.template.length > 0));
+    const result = listSchema.safeParse([value]);
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((issue) => issue.message).join()).toContain(error);
+  });
+
+  it("applies the base schema to the template text", () => {
+    const prompt = templatedString({ runtimeVariables: ["name"], schema: z.string().trim() });
+
+    expect(prompt.parse("  hi {{name}}  ")({ name: "Ann" })).toBe("hi Ann");
   });
 });
 
