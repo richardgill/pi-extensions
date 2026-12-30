@@ -25,7 +25,7 @@ const usage = (): string =>
     "  --after-turn       start a turn when idle, otherwise steer after the current turn (default)",
     "  --follow-up        queue until the current run finishes",
     "  --note             add context to the transcript; never starts or steers a turn",
-    "  --display <label>  with --note: label shown in Pi and forwarded by the Slack/Telegram bridges",
+    "  --display <label>  with --note: label shown in Pi and forwarded by the Telegram bridge",
     "",
   ].join("\n");
 
